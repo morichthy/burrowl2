@@ -55,7 +55,7 @@ setup.cmd -NoModels       完整包用：只装程序，不动模型
 1. 下载 `burrowl-2.5.0-win64.zip`（程序更新包，不含模型），解压后在文件夹里运行 `setup.cmd`：装到上次的安装根目录，已有模型保留。数据目录不用迁移，2.4.x 的数据照常打开；旧的阅读会话笔记会显示在新的会话页里。
 2. 在工作台首页点"重启服务"（或运行 `burrowl restart`），浏览器按 Ctrl+F5 刷新；重启 AI 客户端的 burrowl MCP 服务（或开新对话）。
 3. 阅读会话的规程会在 AI 第一次调用 `reading_open` 时自动写进 agent 的用户级说明文件（`~/.claude/CLAUDE.md`、`~/.codex/AGENTS.md`，会告诉你写到了哪里）；想现在就写，运行 `burrowl agent-setup`。
-4. 可选：装上钩子，让压缩、恢复时自动接回阅读会话，见下文"长对话的上下文管理：说明文件与钩子"。钩子命令用的是 `burrowl`，`setup.cmd` 已把 `<安装根目录>\bin` 加进 PATH；新开的终端和重启后的 agent 才能找到它。
+4. 可选：装上钩子，让压缩、恢复时自动接回阅读会话，见下文"长对话的上下文管理：说明文件与钩子"。钩子命令写 `<安装根目录>/bin/burrowl.cmd` 的完整路径（Claude Code 在 Windows 上用 Git Bash 跑钩子，裸名 `burrowl` 找不到）；装好后新开的 agent 会话才生效。
 
 第一次安装用 `burrowl-2.5.0-win64-full.zip`（程序 + 模型），步骤同上，装完后 `burrowl init <新的数据目录>`。
 
@@ -98,6 +98,8 @@ uv run burrowl mcp-config
   }
 }
 ```
+
+  **Windows 上要写完整路径**：Claude Code 在 Windows 上通过 Git Bash 运行钩子，Git Bash 按裸名 `burrowl` 找不到 `burrowl.cmd`（返回 127，钩子静默失效）。把命令写成 `D:/…/burrowl/bin/burrowl.cmd hook session-start`（`<安装根目录>/bin/burrowl.cmd`，用正斜杠），另两条同理。装好后可以在终端里试：`echo {"session_id":"t1"} | <安装根目录>\bin\burrowl.cmd hook session-start` 应打印本 agent 会话号与 `reading_open` 的提示，退出码 0。钩子在新开的 agent 会话里才生效。
 
   Codex 等其他支持钩子的 agent，按它自己的钩子文档把同样三条命令配到会话开始、压缩前、提交提示这三个事件上。
 
