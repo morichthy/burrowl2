@@ -73,6 +73,25 @@ uv run burrowl mcp-config
 
 这条命令输出标准的 MCP stdio 配置，交给 agent 客户端登记。不带 `--data` 时，AI 每次调用连接当时的默认数据目录，在工作台改了默认就跟着变；要固定连某个目录，用 `mcp-config --data <目录>` 另登记一条（登记名默认 `burrowl-<名称>`）。
 
+### 长对话的上下文管理：说明文件与钩子（设计稿 18）
+
+一个 agent 任务会话对应一个阅读会话。AI 第一次用 burrowl 时调用 `reading_open`，上下文被压缩或会话恢复后调用 `reading_resume` 重新加载工作集。为了让 AI 在长对话里不忘掉这件事：
+
+- **说明文件里的固定文字（默认，所有 agent 的兜底）**：`burrowl agent-setup` 把一小段规程写进 agent 的用户级说明文件（`~/.claude/CLAUDE.md`；有 `~/.codex/` 时还有 `~/.codex/AGENTS.md`），用 `<!-- burrowl:begin -->…<!-- burrowl:end -->` 包起来，重复运行只替换这一块，删除这一块即可移除。AI 调用 `reading_open` 时也会检查，缺了就补写，并告诉你写到了哪里。其他 agent 用 `burrowl agent-setup --print` 取出这段文字，加进它每次都会加载的说明文件。
+- **钩子（可选，更确定）**：让 agent 在这三个时机运行 `burrowl hook`，标准输入是钩子的 JSON：会话开始或恢复时注入会话号与工作集（`session-start`），压缩前记一条上下文边界（`pre-compact`），用户发消息时若人在工作台改过工作集则提示 AI（`prompt`）。钩子出错不会影响 agent。可以直接对 agent 说"帮我装上 burrowl 的钩子"。Claude Code 写在 `settings.json`：
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "burrowl hook session-start" }] }],
+    "PreCompact": [{ "hooks": [{ "type": "command", "command": "burrowl hook pre-compact" }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "burrowl hook prompt" }] }]
+  }
+}
+```
+
+  Codex 等其他支持钩子的 agent，按它自己的钩子文档把同样三条命令配到会话开始、压缩前、提交提示这三个事件上。
+
 ```bash
 uv run burrowl call search query=压力 limit=5 --data D:/BurrowlData2/main
 ```

@@ -19,6 +19,8 @@
                                           一个 JSON 对象  例如 '{"query":"压力"}'
                                                         （在 cmd / PowerShell 里容易被拆坏，建议用前三种）
     burrowl ops                         列出操作
+    burrowl hook <事件>                  agent 钩子入口（session-start / pre-compact / prompt），从标准输入读 JSON
+    burrowl agent-setup [--print]       把阅读会话的规程写进 agent 的用户级说明文件（设计稿 18 D-23）
     burrowl skills install <目录>       把 Skill 装到 agent 客户端的 Skill 目录
     burrowl upgrade                     刷新所有装过 Skill 的目录（安装脚本切换版本后自动调用）
     burrowl version                     版本与自检
@@ -295,6 +297,39 @@ def skills_install_cmd(target: Path):
 def upgrade_cmd():
     """刷新安装记录中所有 Skill 目录。"""
     _print(install.upgrade_skills())
+
+
+@app.command("hook")
+def hook_cmd(event: str, data: str | None = DATA):
+    """agent 钩子的通用入口（设计稿 18 D-25）：session-start / pre-compact / prompt，从标准输入读钩子的 JSON。
+    输出会被注入 agent 的上下文；任何错误都不影响 agent（不输出、退出码 0）。"""
+    from . import hooks  # noqa: PLC0415
+    if event not in hooks.EVENTS:
+        raise typer.BadParameter("事件取 " + " / ".join(hooks.EVENTS))
+    try:
+        raw = sys.stdin.read()
+        payload = json.loads(raw) if raw.strip() else {}
+        ws = Workspace(data_dir(data))  # 不用 _workspace：它出错时往标准输出写，会被注入 agent 的上下文
+        try:
+            text = hooks.run(ws, event, payload if isinstance(payload, dict) else {})
+        finally:
+            ws.close()
+    except Exception:  # noqa: BLE001 - 钩子失败不能挡住 agent
+        return
+    if text:
+        sys.stdout.write(text + "\n")
+
+
+@app.command("agent-setup")
+def agent_setup_cmd(print_only: bool = typer.Option(False, "--print", help="只输出那段文字，不写文件")):
+    """把阅读会话的规程写进 agent 的用户级说明文件（~/.claude/CLAUDE.md、~/.codex/AGENTS.md，存在对应目录时）。
+    标记块 burrowl:begin…end，重复运行只替换这一块；删除这一块即可移除。"""
+    from . import agent_setup  # noqa: PLC0415
+    if print_only:
+        sys.stdout.write(agent_setup.STUB)
+        return
+    result = agent_setup.ensure()
+    _print({**result, "notice": agent_setup.notice(result)})
 
 
 @app.command("version")

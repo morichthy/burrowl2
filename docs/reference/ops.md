@@ -37,6 +37,12 @@
 | [`artifact.view`](#artifactview) | artifact_view | 读取 | 看原件某个单元的图像（PDF 页、PPT 页快照、图片），用于识别图片内容或对照原件复核抽取的文字； 给 anchor 时只看那一段（公式块）的裁切图。 |
 | [`capture.log`](#capturelog) | capture_log | 写入 | 记录有核对或复用价值的实际过程（只追加）。动手前先调用 constraints_check，事后不能补写条件。 |
 | [`constraints.check`](#constraintscheck) | constraints_check | 写入 | 对某对象动手前必须调用：列出与它相关的有效约束、决定和指令，并留下"已检查"的记录。 |
+| [`context.check`](#contextcheck) | context_check | 写入 | reading_resume 之后提交核对结果（没有冲突也提交）：冲突进人的待处理队列，由人在会话页处理。 |
+| [`context.dismiss`](#contextdismiss) | — | 仅人（工作台/命令行） | 人忽略核对报出的一条冲突（从待处理队列移除）。 |
+| [`context.edit`](#contextedit) | — | 仅人（工作台/命令行） | 人在会话页编辑工作集（新增、改写、删除）；AI 下次调用 burrowl 时会收到提示并拉取改动。 |
+| [`context.files`](#contextfiles) | context_files | 写入 | 维护上下文文件清单（设计稿 18）：人在工作台按清单查看这些文件；handoff、plan、progress 三类登记与确认时留快照。 |
+| [`context.get`](#contextget) | context_get | 写入 | 拉取当前会话的工作集；since_version 给了只返回改动的项与删除的 key。 |
+| [`context.update`](#contextupdate) | context_update | 写入 | 改工作集（设计稿 18）：工作集只写现在是什么——目标、约束、决定、经验教训、认知，每项只保留最新状态； 错误有复用价值时提炼成 lesson。工作集会在压缩后被重新加载，保持简洁（有预算，超出时提示）。 |
 | [`coverage.view`](#coverageview) | coverage_view | 读取 | 覆盖图：原件段落分五档（被引用 / 读过未引 / 命中未读 / 相关未读 / 冷区）。框架内容，不能作为依据； 没读过不等于有用。 |
 | [`data.export`](#dataexport) | — | 维护（工作台/命令行） | 导出为 JSONL + blobs + Markdown 页面（用于备份和大版本迁移）。 |
 | [`data.import`](#dataimport) | — | 维护（工作台/命令行） | 从导出目录导入到空的工作区。 |
@@ -98,10 +104,12 @@
 | [`point.get`](#pointget) | point_get | 读取 | 读一条要点的完整内容：标签、正文、条件、原作者、对象、每项来源（段落带原文片段）、关联、被哪些综合页用到、 活跃度（use）、说明、来源是否已变化。 |
 | [`point.restore`](#pointrestore) | — | 仅人（工作台/命令行） | 恢复归档的要点（人）。 |
 | [`point.write`](#pointwrite) | point_write | 写入 | 写一条要点：为经验复用、快速导航与联想而写的轻判断（框架层，不能作为依据；设计稿 17）。 写之前先 search，说的是同一件事就并进已有要点（revises + add_cites）；返回整条内容、相似的要点（similar） 与写法提示（warnings）。需要当依据时按判断的规则另写判断。 |
-| [`reading.get`](#readingget) | reading_get | 读取 | 一个阅读会话的全部内容：目的、认知、handoff，以及这次读过的原件段落、检索命中的条目、写下的判断。 |
-| [`reading.handoff_file`](#readinghandoff_file) | reading_handoff_file | 读取 | 实时读这个会话登记的 handoff 文件（只给工作台，人点击阅读时调用；MCP 不可用）。 |
-| [`reading.list`](#readinglist) | reading_list | 读取 | 最近的 AI 阅读会话：目的、检索与读原件的次数、已得认知条数、是否有 handoff、最后活跃时间。 |
-| [`reading.note`](#readingnote) | reading_note | 写入 | 维护本次阅读会话的笔记，人在工作台首页的"阅读会话"里看（设计稿 13）。查询 burrowl 的会话里，开始时写目的， 有新认知或阶段结束时更新 findings 与 handoff；各字段只带要更新的，没给的沿用上一次。这是过程笔记，不能作为结论的依据。 |
+| [`reading.file`](#readingfile) | reading_file | 读取 | 查看会话登记过的一个上下文文件（只给工作台，人点击时调用；MCP 不可用）。 |
+| [`reading.get`](#readingget) | reading_get | 读取 | 一个阅读会话的全部内容：状态灯、工作集、待处理、文件清单、压缩报告、边界前读过的段落、读了什么、工作集历史。 |
+| [`reading.list`](#readinglist) | reading_list | 读取 | 最近的 AI 阅读会话：目的、工作集项数、状态灯（文件清单已确认、边界后已核对、待处理条数）、最后活跃时间。 |
+| [`reading.note`](#readingnote) | reading_note | 写入 | 旧版阅读会话笔记（设计稿 13），保留给旧客户端：已由 reading_open、context_update、context_files 代替，请改用它们。 |
+| [`reading.open`](#readingopen) | reading_open | 写入 | 打开阅读会话（设计稿 18）：一个 agent 任务会话对应一个阅读会话，第一次用 burrowl 时调用。返回会话号（请记进你的 任务列表或进度文件）、工作集、文件清单与常见的上下文文件位置；之后本连接的调用都记在这个会话下。 压缩、恢复或 MCP 重启后用 reading_resume 接回。 |
+| [`reading.resume`](#readingresume) | reading_resume | 写入 | 压缩、恢复或 MCP 重启之后接回阅读会话：记一条上下文边界，返回完整工作集（与你的记忆冲突时以它为准）、 文件清单及变化、边界前读过之后没再读的原件段落（stale_reads）与核对规程；核对后用 context_check 提交。 |
 | [`record.promote`](#recordpromote) | record_promote | 写入 | 把过程事件或原件片段升级为事实记录：对象、条件、方法、结果（逐字）、边界。条件不能补写，缺失的写进 gaps。 方法写到一个不知道目的的人能复现或核对：数据怎么产生、各组怎么设置、指标怎么定义，并用 cites 指向原文。 |
 | [`review.ai_submit`](#reviewai_submit) | review_ai_submit | 写入 | AI 复核：对照原件层、判断层核对一个条目。结果另记一档（AI 已复核），不等于人已复核；拿不准就交 unsure。 |
 | [`review.history`](#reviewhistory) | review_history | 读取 | 一个条目的复核与变更历史、当前复核状态，以及现在能否交给 AI 复核（巡检发现的待决策编号 dec_… 返回它的提交、复核员意见与处理）。 |
@@ -452,6 +460,65 @@
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
 | `objects` | string[] | 是 |  |  |
+
+## context.check
+
+reading_resume 之后提交核对结果（没有冲突也提交）：冲突进人的待处理队列，由人在会话页处理。
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `conflicts` | object[]（可空） |  | `None` | 工作集与你当前上下文的冲突 [{key?, text}]：说清哪里不一致；没有冲突给空 |
+| `files_confirmed` | boolean |  | `False` | 文件清单已核对完整 |
+| `note` | string（可空） |  | `None` | 补充说明 |
+
+## context.dismiss
+
+人忽略核对报出的一条冲突（从待处理队列移除）。
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `session_id` | string | 是 |  |  |
+| `check_id` | string | 是 |  |  |
+| `index` | integer | 是 |  |  |
+
+## context.edit
+
+人在会话页编辑工作集（新增、改写、删除）；AI 下次调用 burrowl 时会收到提示并拉取改动。
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `session_id` | string | 是 |  |  |
+| `set` | object[]（可空） |  | `None` |  |
+| `remove` | string[]（可空） |  | `None` |  |
+| `purpose` | string（可空） |  | `None` |  |
+
+## context.files
+
+维护上下文文件清单（设计稿 18）：人在工作台按清单查看这些文件；handoff、plan、progress 三类登记与确认时留快照。
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `add` | object[]（可空） |  | `None` | 登记你实际在用的上下文文件 [{path, kind, note?}]：path 是绝对路径；kind 取 rules 规则 / memory 记忆 / plan 计划 / progress 进度 / handoff 交接 / transcript 对话记录 / other |
+| `remove` | string[]（可空） |  | `None` | 不再使用的文件路径（撤销登记，历史保留） |
+| `confirm` | boolean |  | `False` | 确认清单完整（开始时、压缩或恢复后、交接前各确认一次，没变化也确认） |
+
+## context.get
+
+拉取当前会话的工作集；since_version 给了只返回改动的项与删除的 key。
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `since_version` | integer（可空） |  | `None` | 只要这个版本之后的改动（人在工作台改了工作集时，提示里会给出） |
+
+## context.update
+
+改工作集（设计稿 18）：工作集只写现在是什么——目标、约束、决定、经验教训、认知，每项只保留最新状态； 错误有复用价值时提炼成 lesson。工作集会在压缩后被重新加载，保持简洁（有预算，超出时提示）。
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `set` | object[]（可空） |  | `None` | 新增或改写的项 [{key?, kind, text, refs?, said?}]：带 key（如 C-3）改写那一项，不带是新增；kind 取 goal 目标 / constraint 约束 / decision 决定 / lesson 经验教训 / finding 认知；text ≤300 字，写当前最终状态（修正就改写，不写"原来…后来…"）；refs 填依据的条目 ID；said 填用户在对话里的原话（口述的约束或修改） |
+| `remove` | string[]（可空） |  | `None` | 删除的项（已完成的目标、不再适用的约束……），填 key |
+| `purpose` | string（可空） |  | `None` | 改写目的 |
 
 ## coverage.view
 
@@ -1058,25 +1125,27 @@ review.submit 的旧名称，参数与效果相同。
 | `reason` | string（可空） |  | `None` | 改写的理由（revises 时必填） |
 | `scope_unclear` | boolean |  | `False` | 适用范围不清楚、但仍值得留下时设为 true |
 
+## reading.file
+
+查看会话登记过的一个上下文文件（只给工作台，人点击时调用；MCP 不可用）。
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `session_id` | string | 是 |  |  |
+| `path` | string | 是 |  |  |
+| `snapshot` | string（可空） |  | `None` | 快照的 sha256；省略时实时读文件 |
+
 ## reading.get
 
-一个阅读会话的全部内容：目的、认知、handoff，以及这次读过的原件段落、检索命中的条目、写下的判断。
+一个阅读会话的全部内容：状态灯、工作集、待处理、文件清单、压缩报告、边界前读过的段落、读了什么、工作集历史。
 
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
 | `session_id` | string（可空） |  | `None` | 会话 ID；默认当前会话 |
 
-## reading.handoff_file
-
-实时读这个会话登记的 handoff 文件（只给工作台，人点击阅读时调用；MCP 不可用）。
-
-| 参数 | 类型 | 必填 | 默认 | 说明 |
-|---|---|---|---|---|
-| `session_id` | string | 是 |  |  |
-
 ## reading.list
 
-最近的 AI 阅读会话：目的、检索与读原件的次数、已得认知条数、是否有 handoff、最后活跃时间。
+最近的 AI 阅读会话：目的、工作集项数、状态灯（文件清单已确认、边界后已核对、待处理条数）、最后活跃时间。
 
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
@@ -1084,14 +1153,34 @@ review.submit 的旧名称，参数与效果相同。
 
 ## reading.note
 
-维护本次阅读会话的笔记，人在工作台首页的"阅读会话"里看（设计稿 13）。查询 burrowl 的会话里，开始时写目的， 有新认知或阶段结束时更新 findings 与 handoff；各字段只带要更新的，没给的沿用上一次。这是过程笔记，不能作为结论的依据。
+旧版阅读会话笔记（设计稿 13），保留给旧客户端：已由 reading_open、context_update、context_files 代替，请改用它们。
 
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
-| `purpose` | string（可空） |  | `None` | 目前工作的目的：为什么在读 burrowl，要回答什么问题 |
-| `findings` | object[]（可空） |  | `None` | 到目前为止得到的认知，整份替换上一次：每项 {text, refs?}，refs 填依据的条目 ID（原件段落、判断、事实记录等） |
-| `handoff` | string（可空） |  | `None` | 可交接或用于写作的 handoff 全文（Markdown）。agent 已有自己的 handoff 文件时，把内容提交进来；没有就直接写 |
-| `handoff_source` | string（可空） |  | `None` | handoff 文件的绝对路径（.md/.txt）。给了，人在工作台点击阅读时会实时读这个文件；读不到时显示你提交的 handoff 快照 |
+| `purpose` | string（可空） |  | `None` | 目的 |
+| `findings` | object[]（可空） |  | `None` | 认知，整份替换：每项 {text, refs?} |
+| `handoff` | string（可空） |  | `None` | handoff 全文快照 |
+| `handoff_source` | string（可空） |  | `None` | handoff 文件的绝对路径 |
+
+## reading.open
+
+打开阅读会话（设计稿 18）：一个 agent 任务会话对应一个阅读会话，第一次用 burrowl 时调用。返回会话号（请记进你的 任务列表或进度文件）、工作集、文件清单与常见的上下文文件位置；之后本连接的调用都记在这个会话下。 压缩、恢复或 MCP 重启后用 reading_resume 接回。
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `purpose` | string（可空） |  | `None` | 这次任务的目的：要做成什么、为什么用 burrowl |
+| `agent` | string（可空） |  | `None` | 你是哪个 agent（如 claude-code、codex） |
+| `agent_session` | string（可空） |  | `None` | agent 自己的会话号（钩子或运行环境告诉你时填，用于对应） |
+| `forked_from` | string（可空） |  | `None` | 从已有阅读会话分叉出来时填原会话号（ses_…）：复制它当时的工作集 |
+
+## reading.resume
+
+压缩、恢复或 MCP 重启之后接回阅读会话：记一条上下文边界，返回完整工作集（与你的记忆冲突时以它为准）、 文件清单及变化、边界前读过之后没再读的原件段落（stale_reads）与核对规程；核对后用 context_check 提交。
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `session_id` | string（可空） |  | `None` | 要接回的阅读会话号（ses_…）；省略时是当前会话 |
+| `reason` | string |  | `'unknown'` | compact 上下文被压缩 / resume 会话恢复 / restart MCP 重启 / unknown |
 
 ## record.promote
 

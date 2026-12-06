@@ -1138,6 +1138,26 @@ details.rel-group > summary { cursor: pointer; list-style: revert; }
 .reading-items li { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
 .findings { margin: 0; padding-left: 20px; display: grid; gap: 10px; }
 .findings p { margin: 0 0 2px; }
+/* 会话页三层（设计稿 18） */
+.status-lights { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.reading-summary { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 0; }
+.pending-panel { border-color: var(--bad); }
+.ws-purpose { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin-bottom: 6px; }
+.ws-label { font-size: 12px; color: var(--muted); }
+.ws-items { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.ws-items li { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: baseline; padding: 4px 0; border-bottom: 1px solid var(--line); }
+.ws-key { font-size: 12px; color: var(--muted); }
+.ws-body { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; min-width: 0; }
+.ws-actions { display: inline-flex; gap: 10px; }
+.ws-editor { display: flex; gap: 6px; align-items: flex-start; flex-wrap: wrap; grid-column: 2 / 4; }
+.ws-editor textarea { flex: 1 1 260px; min-width: 0; }
+.ws-add { display: flex; gap: 6px; margin-top: 12px; flex-wrap: wrap; }
+.ws-add input { flex: 1 1 220px; min-width: 0; }
+.reading-more > summary { cursor: pointer; font-weight: 600; }
+.reading-more[open] > summary { margin-bottom: 8px; }
+.file-path { font-size: 12px; overflow-wrap: anywhere; }
+.file-viewer { flex-basis: 100%; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 8px 10px; max-height: 480px; overflow: auto; }
+.file-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; margin: 0; }
 
 /* 论断的依据（设计稿 16 D-12）：同一份原件的多个段落收在一张卡里，每行一段 */
 .cite-group .chain-card-head { color: var(--text); }

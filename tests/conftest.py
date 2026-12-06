@@ -43,3 +43,19 @@ PUMP_LOG = """# 2号泵巡检记录
 @pytest.fixture
 def pump_log(ws, human):
     return ws.artifacts.register(human, kind="log", source_class="local", text=PUMP_LOG, title="2号泵巡检")
+
+
+@pytest.fixture(autouse=True)
+def agent_home(tmp_path_factory, monkeypatch):
+    """测试不碰真实的用户级说明文件（设计稿 18 D-23）：agent 家目录指到临时目录。"""
+    home = tmp_path_factory.mktemp("agent-home")
+    monkeypatch.setenv("BURROWL_AGENT_HOME", str(home))
+    return home
+
+
+@pytest.fixture(autouse=True)
+def fresh_mcp_session(monkeypatch):
+    """每个测试从"本进程没有 attach 过阅读会话"开始（设计稿 18 D-02 的进程级状态）。"""
+    from burrowl.interfaces import runtime
+    monkeypatch.setattr(runtime, "_attached", None)
+    monkeypatch.delenv("BURROWL_SESSION", raising=False)

@@ -1,29 +1,58 @@
-// 阅读会话（设计稿 13）：AI 通过 MCP 查询 burrowl 的每个会话一条。
-// "读了什么"由读取记录与检索命中算出；目的、认知、handoff 是 AI 自己维护的会话笔记（reading_note），
-// 都是过程内容，不能作为依据。handoff 由 AI 提交快照：agent 已有自己的 handoff 就提交进来，没有就由 AI 写。
+// 阅读会话（设计稿 18，修订设计稿 13）：一个 agent 任务会话一条。
+// 会话页三层：① 一行概要与三个状态灯（文件清单已确认、上次边界后已核对、待处理 N 条）；
+// ② 工作集（目的 + 目标 / 约束 / 决定 / 经验教训 / 认知，只写当前最终状态，人可直接编辑）——压缩后被重新加载进 AI 上下文的只有这一层；
+// ③ 展开查看：压缩报告、上下文文件（实时读与快照）、读了什么、工作集历史。全部是过程内容，不能作为依据。
 import { useEffect, useState } from "react";
 import { call } from "../api";
 import { href } from "../router";
-import { copyText } from "../shell/toast";
+import { copyText, toast } from "../shell/toast";
 import { Empty, ErrorBox, IdLink, Loading, Panel, RefText, Tag, Time, useLoad, usePoll } from "../ui";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 const shortId = (id: string) => (id.length > 16 ? `${id.slice(0, 16)}…` : id);
 
-export function handoffPrompt(sessionId: string): string {
-  return `请用 reading_note 为当前阅读会话（${sessionId}）补上 handoff：如果你的运行环境已有 handoff 或交接文件，把内容提交进来，并在 handoff_source 填它的绝对路径（工作台会实时读这个文件）；没有就直接写一份可交接或可用于写作的进展（目的、已得认知与依据、未解决的问题、下一步）。`;
+export const KIND_LABEL: Record<string, string> = {
+  goal: "目标", constraint: "约束", decision: "决定", lesson: "经验教训", finding: "认知",
+};
+const KIND_ORDER = ["goal", "constraint", "decision", "lesson", "finding"];
+const FILE_KIND: Record<string, string> = {
+  rules: "规则", memory: "记忆", plan: "计划", progress: "进度", handoff: "交接", transcript: "对话记录", other: "其他",
+};
+const REASON: Record<string, string> = { compact: "压缩", resume: "恢复", restart: "MCP 重启", unknown: "接回", auto: "压缩", manual: "手动压缩" };
+
+export function openPrompt(sessionId: string): string {
+  return `请接回 burrowl 的阅读会话 ${sessionId}：调用 reading_resume(session_id="${sessionId}")，按返回的规程核对工作集与文件清单，再用 context_check 提交。`;
+}
+
+// 三个状态灯：都正常就不用往下看
+export function StatusLights({ status }: { status: any }) {
+  if (!status) return null;
+  const files = status.files_confirmed;
+  const checked = status.checked;
+  return (
+    <span className="status-lights">
+      <Tag tone={files ? "good" : "warn"} title={status.files_confirmed_at ? `上次确认：${status.files_confirmed_at}` : "AI 还没确认过文件清单"}>
+        {files ? "文件清单已确认" : status.drift ? `文件清单有 ${status.drift} 处变化` : "文件清单未确认"}
+      </Tag>
+      {checked === null ? (
+        <Tag title="还没有发生过压缩或恢复">无压缩</Tag>
+      ) : (
+        <Tag tone={checked ? "good" : "warn"} title="最近一次压缩、恢复之后 AI 是否提交了核对">{checked ? "压缩后已核对" : "压缩后未核对"}</Tag>
+      )}
+      <Tag tone={status.pending ? "bad" : "good"}>{status.pending ? `待处理 ${status.pending}` : "无待处理"}</Tag>
+    </span>
+  );
 }
 
 // 首页卡片：最近几个阅读会话，点进去看详情
-// large：首页的主位大卡——更多条、字更大、目的可占两行、标出是谁的会话
 export function ReadingCard({ limit = 5, large = false }: { limit?: number; large?: boolean }) {
   const [items, error, reload] = useLoad(() => call<any[]>("reading.list", { limit }), [limit]);
   usePoll(reload, 10000);
   return (
     <Panel className={large ? "reading-card large" : "reading-card"} title="阅读会话" actions={<a href={href("reading")}>全部</a>}>
       <ErrorBox error={error} />
-      {items && items.length === 0 && <Empty compact icon="search">AI 查询 burrowl 后，它读了什么、得到什么认知会出现在这里。</Empty>}
+      {items && items.length === 0 && <Empty compact icon="search">AI 用 burrowl 时，它的工作集、上下文文件和读了什么会出现在这里。</Empty>}
       {items && items.length > 0 && (
         <ul className={large ? "reading-list big" : "reading-list"}>
           {items.map((s) => (
@@ -31,8 +60,9 @@ export function ReadingCard({ limit = 5, large = false }: { limit?: number; larg
               <a href={href("reading", s.session_id)}>
                 <span className="reading-purpose">{s.purpose || <span className="muted">（AI 还没写目的）</span>}</span>
                 <span className="reading-meta small-text muted">
-                  {large && s.actor ? `${s.actor} · ` : ""}读原件 {s.artifacts_read} · 检索 {s.searches} · 认知 {s.findings}
-                  {s.has_handoff ? " · 有 handoff" : ""}
+                  {large && s.actor ? `${s.actor} · ` : ""}工作集 {s.items} 项 · 读原件 {s.artifacts_read} · 检索 {s.searches}
+                  {s.boundaries ? ` · 压缩 / 恢复 ${s.boundaries} 次` : ""}
+                  {s.status?.pending ? <> · <span className="bad-text">待处理 {s.status.pending}</span></> : null}
                 </span>
                 <Time value={s.last_at} />
               </a>
@@ -52,10 +82,10 @@ function ReadingList() {
   const [items, error, reload] = useLoad(() => call<any[]>("reading.list", { limit: 100 }), []);
   usePoll(reload, 10000);
   return (
-    <Panel title="阅读会话" actions={<span className="muted">AI 的过程笔记，不能作为依据</span>}>
+    <Panel title="阅读会话" actions={<span className="muted">一个 agent 任务会话一条；过程内容，不能作为依据</span>}>
       <ErrorBox error={error} />
       {!items && !error && <Loading rows={4} />}
-      {items && items.length === 0 && <Empty icon="search">还没有 AI 查询过 burrowl。</Empty>}
+      {items && items.length === 0 && <Empty icon="search">还没有 AI 用过 burrowl。</Empty>}
       {items && items.length > 0 && (
         <ul className="reading-list wide">
           {items.map((s) => (
@@ -63,9 +93,9 @@ function ReadingList() {
               <a href={href("reading", s.session_id)}>
                 <span className="reading-purpose">{s.purpose || <span className="muted">（AI 还没写目的）</span>}</span>
                 <span className="reading-meta small-text muted">
-                  {s.actor} · 读原件 {s.artifacts_read} · 检索 {s.searches} · 认知 {s.findings} 条
+                  {s.actor} · 工作集 {s.items} 项 · 文件 {s.files} · 读原件 {s.artifacts_read} · 检索 {s.searches}
                 </span>
-                {s.has_handoff ? <Tag tone="good">有 handoff</Tag> : <Tag>无 handoff</Tag>}
+                <StatusLights status={s.status} />
                 <Time value={s.last_at} />
               </a>
             </li>
@@ -81,136 +111,333 @@ function ReadingDetail({ sessionId }: { sessionId: string }) {
   usePoll(reload, 5000);
   if (error) return <ErrorBox error={error} />;
   if (!view) return <Loading rows={4} />;
-  const unread = (view.returned as any[]).filter((h) => !h.read);
+  const sid = view.session_id;
+  const ws = view.working_set;
   return (
     <div className="reading">
+      {/* ① 概要与状态灯 */}
       <Panel
-        title={view.purpose || "（AI 还没写这次阅读的目的）"}
-        actions={<span className="muted small-text" title={sessionId}>{view.actor} · {shortId(sessionId)}</span>}
+        title={view.purpose || "（AI 还没写这次任务的目的）"}
+        actions={<span className="muted small-text" title={sid}>{view.actor} · {shortId(sid)}</span>}
       >
-        <p className="muted small-text">
-          <Time value={view.started_at} /> 开始，<Time value={view.last_at} /> 最后活动。目的、认知、handoff 是 AI 自己写的过程笔记，不能作为依据；要用请回到下面的原件与判断。
+        <p className="reading-summary">
+          <StatusLights status={view.status} />
+          <span className="muted small-text">
+            工作集 v{ws.version} · 约 {ws.tokens} / {ws.budget} token · <Time value={view.started_at} /> 开始，<Time value={view.last_at} /> 最后活动
+            {view.forked_from ? <> · 分叉自 <a href={href("reading", view.forked_from)}>{shortId(view.forked_from)}</a></> : null}
+            {view.agent ? ` · ${view.agent}` : ""}
+          </span>
+          <button type="button" className="small" onClick={() => void copyText(openPrompt(sid), "已复制给 AI 的提示")}>复制"接回会话"提示</button>
         </p>
       </Panel>
 
-      <Panel title={`得到的认知（${view.findings.length}）`}>
-        {view.findings.length === 0 ? (
-          <Empty compact icon="bolt">AI 还没有写下认知。</Empty>
-        ) : (
-          <ol className="findings">
-            {view.findings.map((f: any, i: number) => (
-              <li key={i}>
-                <p>{f.text}</p>
-                {f.refs?.length > 0 && (
-                  <p className="small-text muted">依据：{f.refs.map((r: string) => <span key={r}> <IdLink id={r} /></span>)}</p>
-                )}
-              </li>
-            ))}
-          </ol>
-        )}
-      </Panel>
+      {view.pending.length > 0 && <PendingPanel sessionId={sid} items={view.pending} onChange={reload} />}
 
-      <Panel title="这次用了 burrowl 的什么">
-        <h4>读过的原件（{view.read.length}）</h4>
-        {view.read.length === 0 ? (
-          <p className="muted small-text">没有读过原件原文。</p>
-        ) : (
-          <ul className="reading-items">
-            {view.read.map((r: any) => (
-              <li key={r.id}>
-                <IdLink id={r.id} />
-                <span className="muted small-text">读了 {r.anchors.length} 段{r.times > 1 ? `（${r.times} 次）` : ""}</span>
-                <a className="small-text" href={href("read", r.id)}>阅读</a>
-              </li>
-            ))}
-          </ul>
-        )}
-        <h4>检索命中但没读原文（{unread.length}）</h4>
-        {unread.length === 0 ? (
-          <p className="muted small-text">命中的条目都读过，或没有检索。</p>
-        ) : (
-          <ul className="reading-items">
-            {unread.map((h: any) => (
-              <li key={h.id}><IdLink id={h.id} /><Tag title="只在检索结果里见到，没有读取记录">参考过</Tag></li>
-            ))}
-          </ul>
-        )}
-        <h4>写下的判断（{view.written.length}）</h4>
-        {view.written.length === 0 ? (
-          <p className="muted small-text">这次没有写判断。</p>
-        ) : (
-          <ul className="reading-items">
-            {view.written.map((w: any) => (
-              <li key={`${w.id}@${w.version}`}><IdLink id={w.id} /><span className="muted small-text">第 {w.version} 版</span></li>
-            ))}
-          </ul>
-        )}
-        <details>
-          <summary>检索记录（{view.searches.length}）</summary>
-          <ul className="reading-items">
-            {view.searches.map((s: any, i: number) => (
-              <li key={i}><Time value={s.at} /> <span>{s.query}</span><span className="muted small-text">{s.mode} · 返回 {s.hits.length} 条</span></li>
-            ))}
-          </ul>
-        </details>
-      </Panel>
+      {/* ② 工作集 */}
+      <WorkingSetPanel sessionId={sid} view={view} onChange={reload} />
 
-      <HandoffPanel sessionId={sessionId} view={view} />
+      {/* ③ 展开查看 */}
+      <ReportsPanel reports={view.reports} stale={view.stale_reads} />
+      <FilesPanel sessionId={sid} files={view.files} legacy={view.legacy_handoff} />
+      <UsagePanel view={view} />
+      <HistoryPanel history={view.history} />
     </div>
   );
 }
 
-// Handoff：AI 登记了文件路径就实时读那个文件（人点"阅读"才读，展开期间每 3 秒刷新）；读不到退回 AI 提交的快照
-function HandoffPanel({ sessionId, view }: { sessionId: string; view: any }) {
-  const [open, setOpen] = useState(false);
-  const [live, setLive] = useState<any>(null);
-  const [liveError, setLiveError] = useState<string | null>(null);
-  const hasSource = !!view.handoff_source;
-  useEffect(() => {
-    if (!open || !hasSource) return;
-    let stop = false;
-    const load = () => call<any>("reading.handoff_file", { session_id: sessionId })
-      .then((r) => { if (!stop) { setLive(r); setLiveError(null); } })
-      .catch((e) => { if (!stop) setLiveError(e.message); });
-    void load();
-    const timer = window.setInterval(load, 3000);
-    return () => { stop = true; window.clearInterval(timer); };
-  }, [open, hasSource, sessionId, view.handoff_source]);
-  const isLive = open && live?.available;
-  const text: string | null = isLive ? live.text : view.handoff;
-  const available = !!(view.handoff || hasSource);
+// 待处理：只收例外，每条一行
+function PendingPanel({ sessionId, items, onChange }: { sessionId: string; items: any[]; onChange: () => void }) {
+  const dismiss = async (p: any) => {
+    await call("context.dismiss", { session_id: sessionId, check_id: p.check, index: p.index });
+    onChange();
+  };
   return (
-    <Panel
-      title="Handoff"
-      actions={
-        available ? (
-          <>
-            <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}>{open ? "收起 handoff" : "阅读 handoff"}</button>
-            {text && <button type="button" onClick={() => void copyText(text, "已复制 handoff")}>复制</button>}
-          </>
+    <Panel title={`待你处理（${items.length}）`} className="pending-panel">
+      <ul className="reading-items pending">
+        {items.map((p, i) => (
+          <li key={i}>
+            {p.type === "conflict" ? (
+              <>
+                <Tag tone="bad">冲突</Tag>
+                {p.key && <code>{p.key}</code>}
+                <span>{p.text}</span>
+                <span className="muted small-text">改工作集即视为处理</span>
+                <button type="button" className="small" onClick={() => void dismiss(p)}>忽略</button>
+              </>
+            ) : (
+              <><Tag tone="warn">超出预算</Tag><span>{p.text}</span></>
+            )}
+          </li>
+        ))}
+      </ul>
+    </Panel>
+  );
+}
+
+function WorkingSetPanel({ sessionId, view, onChange }: { sessionId: string; view: any; onChange: () => void }) {
+  const ws = view.working_set;
+  const [editing, setEditing] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [newKind, setNewKind] = useState("constraint");
+  const [newText, setNewText] = useState("");
+  const edit = async (args: any, done = "已保存") => {
+    try {
+      await call("context.edit", { session_id: sessionId, ...args });
+      toast(done);
+      setEditing(null);
+      onChange();
+    } catch (e: any) {
+      toast(e.message, "bad");
+    }
+  };
+  const start = (key: string, text: string) => { setEditing(key); setDraft(text); };
+  return (
+    <Panel title="工作集" actions={<span className="muted small-text">只写当前最终状态；压缩后 AI 会重新加载这一层，你改了它会在 AI 下次调用时收到提示</span>}>
+      <div className="ws-purpose">
+        <span className="ws-label">目的</span>
+        {editing === "purpose" ? (
+          <ItemEditor value={draft} onChange={setDraft} onSave={() => void edit({ purpose: draft })} onCancel={() => setEditing(null)} />
         ) : (
-          <button type="button" onClick={() => void copyText(handoffPrompt(sessionId), "已复制给 AI 的提示")}>复制提示，让 AI 补一份</button>
-        )
-      }
-    >
-      {available ? (
+          <>
+            <span>{ws.purpose || <span className="muted">（未写）</span>}</span>
+            <button type="button" className="link small" onClick={() => start("purpose", ws.purpose ?? "")}>编辑</button>
+          </>
+        )}
+      </div>
+      {ws.items.length === 0 && <Empty compact icon="bolt">工作集是空的。AI 会用 context_update 写目标、约束、决定、经验教训和认知；你也可以在下面直接添加。</Empty>}
+      {KIND_ORDER.map((kind) => {
+        const items = ws.items.filter((i: any) => i.kind === kind);
+        if (items.length === 0) return null;
+        return (
+          <div key={kind} className="ws-group">
+            <h4>{KIND_LABEL[kind]}（{items.length}）</h4>
+            <ul className="ws-items">
+              {items.map((it: any) => (
+                <li key={it.key}>
+                  <code className="ws-key">{it.key}</code>
+                  {editing === it.key ? (
+                    <ItemEditor value={draft} onChange={setDraft} onSave={() => void edit({ set: [{ key: it.key, text: draft }] })} onCancel={() => setEditing(null)} />
+                  ) : (
+                    <div className="ws-body">
+                      <span>{it.text}</span>
+                      {it.said && <Tag title={`原话：${it.said}`}>依口述</Tag>}
+                      {it.refs?.length > 0 && <span className="small-text muted"> 依据：{it.refs.map((r: string) => <span key={r}> <IdLink id={r} /></span>)}</span>}
+                    </div>
+                  )}
+                  {editing !== it.key && (
+                    <span className="ws-actions">
+                      <button type="button" className="link small" onClick={() => start(it.key, it.text)}>编辑</button>
+                      <button type="button" className="link small" onClick={() => void edit({ remove: [it.key] }, `已删除 ${it.key}`)}>删除</button>
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        );
+      })}
+      <form
+        className="ws-add"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!newText.trim()) return;
+          void edit({ set: [{ kind: newKind, text: newText.trim() }] }, "已添加").then(() => setNewText(""));
+        }}
+      >
+        <select aria-label="类型" value={newKind} onChange={(e) => setNewKind(e.target.value)}>
+          {KIND_ORDER.map((k) => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}
+        </select>
+        <input aria-label="新的一项" placeholder="新增一项（写当前最终状态）" value={newText} onChange={(e) => setNewText(e.target.value)} maxLength={300} />
+        <button type="submit">添加</button>
+      </form>
+    </Panel>
+  );
+}
+
+function ItemEditor({ value, onChange, onSave, onCancel }: { value: string; onChange: (v: string) => void; onSave: () => void; onCancel: () => void }) {
+  return (
+    <span className="ws-editor">
+      <textarea aria-label="编辑内容" value={value} maxLength={300} rows={2} onChange={(e) => onChange(e.target.value)} />
+      <button type="button" className="small" onClick={onSave}>保存</button>
+      <button type="button" className="link small" onClick={onCancel}>取消</button>
+    </span>
+  );
+}
+
+// 压缩报告：每次边界（压缩、恢复、MCP 重启）+ 之后 AI 的核对
+function ReportsPanel({ reports, stale }: { reports: any[]; stale: any[] }) {
+  return (
+    <details className="panel reading-more">
+      <summary>压缩报告（{reports.length}）{stale.length > 0 ? ` · 边界前读过、之后没重读的原件 ${stale.length} 份` : ""}</summary>
+      {reports.length === 0 && <p className="muted small-text">还没有发生过压缩、恢复或 MCP 重启。</p>}
+      <ol className="reading-items reports">
+        {[...reports].reverse().map((r) => (
+          <li key={r.id}>
+            <Time value={r.at} /> <Tag>{REASON[r.reason] ?? r.reason}</Tag>
+            <span className="muted small-text">当时工作集 v{r.version}{r.kind === "compact" ? " · 由钩子记录" : ""}</span>
+            {r.checks.length === 0 ? (
+              <Tag tone="warn">AI 未核对</Tag>
+            ) : (
+              r.checks.map((c: any) => (
+                <span key={c.id}>
+                  {c.conflicts.length === 0 ? <Tag tone="good">已核对，无问题</Tag> : <Tag tone="bad">报出 {c.conflicts.length} 处冲突</Tag>}
+                  {c.note && <span className="small-text"> {c.note}</span>}
+                  <span className="muted small-text">（AI 自己的比对）</span>
+                </span>
+              ))
+            )}
+          </li>
+        ))}
+      </ol>
+      {stale.length > 0 && (
+        <>
+          <h4>边界前读过、之后没重读（AI 用于动手或决策前应重读）</h4>
+          <ul className="reading-items">
+            {stale.map((s) => (
+              <li key={s.artifact_id}><IdLink id={s.artifact_id} name={s.title} /><span className="muted small-text">{s.anchors.length} 段 · 最后读于 <Time value={s.last_at} /></span></li>
+            ))}
+          </ul>
+        </>
+      )}
+    </details>
+  );
+}
+
+// 上下文文件：AI 登记的清单；点"查看"实时读（展开期间每 3 秒刷新），有快照时可切换到快照
+function FilesPanel({ sessionId, files, legacy }: { sessionId: string; files: any[]; legacy: any }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const active = files.filter((f) => f.active);
+  return (
+    <details className="panel reading-more" open={active.length > 0 && active.some((f) => f.drift)}>
+      <summary>上下文文件（{active.length}）{active.some((f) => f.drift) ? " · 有变化" : ""}</summary>
+      {files.length === 0 && <p className="muted small-text">AI 还没有登记它用来管理上下文的文件（规则、记忆、计划、进度、交接、对话记录）。</p>}
+      <ul className="reading-items files">
+        {files.map((f) => (
+          <li key={f.path} className={f.active ? "" : "muted"}>
+            <Tag>{FILE_KIND[f.kind] ?? f.kind}</Tag>
+            <code className="file-path" title={f.path}>{f.path}</code>
+            {f.note && <span className="small-text muted">{f.note}</span>}
+            {!f.active && <Tag>已不用</Tag>}
+            {f.drift === "missing" && <Tag tone="bad">文件不存在</Tag>}
+            {f.drift === "changed" && <Tag tone="warn">确认后有变化</Tag>}
+            {f.snapshots.length > 0 && <span className="small-text muted">快照 {f.snapshots.length}</span>}
+            <button type="button" className="link small" onClick={() => setOpen(open === f.path ? null : f.path)} aria-expanded={open === f.path}>
+              {open === f.path ? "收起" : "查看"}
+            </button>
+            {open === f.path && <FileViewer sessionId={sessionId} file={f} />}
+          </li>
+        ))}
+      </ul>
+      {legacy && (
+        <details>
+          <summary>旧版 handoff 快照（<Time value={legacy.at} />）</summary>
+          <RefText text={legacy.text} />
+        </details>
+      )}
+    </details>
+  );
+}
+
+function FileViewer({ sessionId, file }: { sessionId: string; file: any }) {
+  const [snapshot, setSnapshot] = useState<string>("");
+  const [out, setOut] = useState<any>(null);
+  useEffect(() => {
+    let stop = false;
+    const load = () => call<any>("reading.file", { session_id: sessionId, path: file.path, ...(snapshot ? { snapshot } : {}) })
+      .then((r) => { if (!stop) setOut(r); })
+      .catch((e) => { if (!stop) setOut({ available: false, reason: e.message }); });
+    void load();
+    const timer = snapshot ? undefined : window.setInterval(load, 3000);
+    return () => { stop = true; if (timer) window.clearInterval(timer); };
+  }, [sessionId, file.path, snapshot]);
+  const markdown = /\.(md|markdown)$/i.test(file.path);
+  return (
+    <div className="file-viewer">
+      {file.snapshots.length > 0 && (
+        <select aria-label="版本" value={snapshot} onChange={(e) => setSnapshot(e.target.value)}>
+          <option value="">实时</option>
+          {[...file.snapshots].reverse().map((s: any) => <option key={s.sha256} value={s.sha256}>快照 {new Date(s.at).toLocaleString()}</option>)}
+        </select>
+      )}
+      {!out && <Loading rows={2} />}
+      {out && !out.available && <p className="muted small-text">读不到：{out.reason}</p>}
+      {out?.available && (
         <>
           <p className="muted small-text">
-            {isLive ? (
-              <>实时读取自 <code>{live.path}</code>，文件修改于 <Time value={live.modified_at} />，展开期间每 3 秒刷新。</>
-            ) : view.handoff ? (
-              <>AI 提交的快照，更新于 <Time value={view.handoff_at} />
-                {hasSource ? <>，来源 <code>{view.handoff_source}</code></> : "，由 AI 直接撰写"}。</>
-            ) : (
-              <>AI 登记了文件 <code>{view.handoff_source}</code>，但没有提交快照；点“阅读 handoff”读取。</>
-            )}
-            {open && hasSource && !isLive && (liveError ?? live?.reason) && <> 实时读取失败：{liveError ?? live.reason}。{view.handoff ? "下面显示的是快照。" : ""}</>}
+            {out.snapshot ? <>快照，留于 <Time value={out.snapshot_at} /></> : <>实时读取，文件修改于 <Time value={out.modified_at} />，展开期间每 3 秒刷新</>}
+            {out.truncated ? ` · ${out.truncated}` : ""}
           </p>
-          {open && text && <RefText text={text} />}
+          {markdown ? <RefText text={out.text} /> : <pre className="file-text">{out.text}</pre>}
         </>
-      ) : (
-        <Empty compact icon="inbox">AI 还没有提交 handoff。agent 自己有 handoff 时它应把内容提交进来并登记文件路径，没有就由它直接写；点右上角复制提示交给它。</Empty>
       )}
-    </Panel>
+    </div>
+  );
+}
+
+function UsagePanel({ view }: { view: any }) {
+  const unread = (view.returned as any[]).filter((h) => !h.read);
+  return (
+    <details className="panel reading-more">
+      <summary>这次用了 burrowl 的什么：读原件 {view.read.length} · 参考过 {unread.length} · 写判断 {view.written.length} · 检索 {view.searches.length}</summary>
+      <h4>读过的原件（{view.read.length}）</h4>
+      {view.read.length === 0 ? (
+        <p className="muted small-text">没有读过原件原文。</p>
+      ) : (
+        <ul className="reading-items">
+          {view.read.map((r: any) => (
+            <li key={r.id}>
+              <IdLink id={r.id} />
+              <span className="muted small-text">读了 {r.anchors.length} 段{r.times > 1 ? `（${r.times} 次）` : ""}</span>
+              {r.before_boundary && <Tag tone="warn" title="最近一次压缩或恢复之前读的，之后没再读：AI 很可能已不记得原文">边界前读过</Tag>}
+              <a className="small-text" href={href("read", r.id)}>阅读</a>
+            </li>
+          ))}
+        </ul>
+      )}
+      <h4>检索命中但没读原文（{unread.length}）</h4>
+      {unread.length === 0 ? (
+        <p className="muted small-text">命中的条目都读过，或没有检索。</p>
+      ) : (
+        <ul className="reading-items">
+          {unread.map((h: any) => (
+            <li key={h.id}><IdLink id={h.id} /><Tag title="只在检索结果里见到，没有读取记录">参考过</Tag></li>
+          ))}
+        </ul>
+      )}
+      <h4>写下的判断（{view.written.length}）</h4>
+      {view.written.length === 0 ? (
+        <p className="muted small-text">这次没有写判断。</p>
+      ) : (
+        <ul className="reading-items">
+          {view.written.map((w: any) => (
+            <li key={`${w.id}@${w.version}`}><IdLink id={w.id} /><span className="muted small-text">第 {w.version} 版</span></li>
+          ))}
+        </ul>
+      )}
+      <h4>检索记录（{view.searches.length}）</h4>
+      <ul className="reading-items">
+        {view.searches.map((s: any, i: number) => (
+          <li key={i}><Time value={s.at} /> <span>{s.query}</span><span className="muted small-text">{s.mode} · 返回 {s.hits.length} 条</span></li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+function HistoryPanel({ history }: { history: any[] }) {
+  return (
+    <details className="panel reading-more">
+      <summary>工作集历史（{history.length} 次改动，不会加载进 AI 的上下文）</summary>
+      <ul className="reading-items">
+        {history.map((h) => (
+          <li key={h.version}>
+            <span>v{h.version}</span> <Time value={h.at} />
+            <Tag tone={h.source === "human" ? "accent" : "muted"}>{h.source === "human" ? "人" : h.source === "fork" ? "分叉复制" : h.source === "note" ? "旧版笔记" : "AI"}</Tag>
+            {h.changed.length > 0 && <span className="small-text">改：{h.changed.join("、")}</span>}
+            {h.removed.length > 0 && <span className="small-text muted"> 删：{h.removed.join("、")}</span>}
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }

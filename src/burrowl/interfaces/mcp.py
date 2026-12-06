@@ -30,10 +30,12 @@ INSTRUCTIONS = """burrowl 是 AI 原生的研发记录与记忆工作区，内�
 原件（原文如实，可作依据）、判断（当时谁依据什么认为了什么，可作依据）、框架（实体页、综合页、关系图，可再生，永远不能作依据）。
 - 日常工程、科研及其他重要或经常性工作，只收录有核对、决策或复用价值的材料、实际过程和判断。
   例行操作和临时对话留在运行记录。
-- 查询 burrowl 的会话里，用 reading_note 维护阅读会话笔记：开始时写 purpose（目的），有新认知时更新 findings，
-  阶段结束或交接前提交 handoff（agent 已有自己的 handoff 文件就把内容提交进来，
-  并在 handoff_source 填它的绝对路径，工作台会实时读；没有就直接写）；人在工作台首页看。
-  笔记是过程笔记，不能作为依据；检索结果的 hints 会提醒。
+- 阅读会话（一个 agent 任务会话对应一个）：第一次用 burrowl 时调用 reading_open（写目的），用 context_files 登记你
+  实际在用的上下文文件（规则、记忆、计划、进度、交接、对话记录，绝对路径）并确认，把会话号记进任务列表或进度文件。
+  工作集（context_update）只写当前最终状态：目标、约束（含用户口述的，said 填原话）、决定、经验教训、认知。
+  上下文被压缩、会话恢复或 MCP 重启后先调用 reading_resume(session_id, reason)，按返回的规程核对，用 context_check
+  提交；工作集与你的记忆冲突时以工作集为准。结果里出现 notice 说明人改了工作集，用 context_get 拉取。
+  这些都是过程内容，不能作为依据；人在工作台的"阅读会话"里看和维护。
 - 巡检会话不能写判断。巡检员交发现，复核员可附依据提出修改意见，由人确认写入。
 - 对设备或对象动手前先调用 constraints_check；值得留存的操作与测量用 capture_log 记录，条件只记当下能确定的；
   用到的文件写 inputs，产出的文件登记时用 produced_by 指向这条日志。
@@ -86,6 +88,9 @@ INSTRUCTIONS = """burrowl 是 AI 原生的研发记录与记忆工作区，内�
 """
 
 
+NOTICE_SKIP = ("reading.open", "reading.resume", "context.get")
+
+
 def visible_ops() -> list[OpSpec]:
     return [s for s in load().values() if s.effect in ("read", "write")]
 
@@ -119,7 +124,14 @@ def _tool(pool: WorkspacePool, spec: OpSpec):
 
     def invoke(kwargs: dict) -> Any:
         ctx = Ctx(ws=pool.resolve(), actor=actor_for("mcp"), channel="mcp")
-        return call(ctx, spec.name, kwargs)
+        result = call(ctx, spec.name, kwargs)
+        if isinstance(result, dict) and spec.name not in NOTICE_SKIP:
+            # 设计稿 18 D-21：人改了工作集、AI 还没拉取时带一行提示（事件触发，不是每次都带）
+            with ctx.ws.lock:
+                notice = ctx.ws.reading.notice(actor_for("mcp"))
+            if notice:
+                result["notice"] = notice
+        return result
 
     async def tool(**kwargs: Any) -> Any:
         try:

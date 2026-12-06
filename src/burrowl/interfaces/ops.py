@@ -266,11 +266,16 @@ def judgment_write(ctx: Ctx, kind: Annotated[str, Field(description="conclusion 
                                                                     "这是你写入时的声明，系统不替你判断；范围清楚的不要设")] = False) -> dict:
     """只收录工程、科研或其他重要、经常性工作中有长期价值的判断。只追加；依据与关系存成关系行（被依据的一方从关系表
     自动查出反向的「被依据」，不改变它的版本），坐标（地位、现状、说明）读取时由系统推出。巡检会话不能写判断。"""
-    return ctx.ws.judgments.write(ctx.actor, kind=kind, subkind=subkind, text=text, cites=cites, objects=objects,
-                                  conditions=conditions, relations=relations, external_author=external_author,
-                                  revises=revises, revise_reason=revise_reason, local_observation=local_observation,
-                                  reopen_condition=reopen_condition, scope_unclear=scope_unclear or None,
-                                  title=title)
+    out = ctx.ws.judgments.write(ctx.actor, kind=kind, subkind=subkind, text=text, cites=cites, objects=objects,
+                                 conditions=conditions, relations=relations, external_author=external_author,
+                                 revises=revises, revise_reason=revise_reason, local_observation=local_observation,
+                                 reopen_condition=reopen_condition, scope_unclear=scope_unclear or None,
+                                 title=title)
+    stale = ctx.ws.reading.stale_citations(ctx.actor, cites or [])
+    if stale and isinstance(out.get("warnings"), list):  # 设计稿 18 D-18：只提示，不改写入结果
+        out["warnings"].append(f"STALE_READ_CITATION：段落 {', '.join(stale[:5])} 是上一次上下文边界（压缩、恢复）之前读的，"
+                               "之后没有重读；写入已成功。如果这一条要用于动手或决策，请用 artifact_read 重读核对")
+    return out
 
 
 @op("artifact.retire", effect="user")
@@ -539,7 +544,7 @@ def search(ctx: Ctx, query: str, layers: Annotated[IdList, Field(description="or
     ctx.ws.coverage.log_search(ctx.actor, "search", query, mode, out)  # 检索命中记录（设计稿 08 D-12）
     out = ctx.ws.inspection.filter_result(ctx.actor, out)
     if (hint := ctx.ws.reading.hint(ctx.actor)) and isinstance(out.get("hints"), list):
-        out["hints"].append(hint)  # 催 AI 维护阅读会话笔记
+        out["hints"].append(hint)  # 还没打开阅读会话时提醒一次（设计稿 18 D-22）
     return out
 
 
@@ -747,14 +752,109 @@ def session_events(ctx: Ctx, session_id: str | None = None) -> list[dict]:
     return ctx.ws.capture.session(session_id or ctx.actor.session_id)
 
 
+FileKind = Literal["rules", "memory", "plan", "progress", "handoff", "transcript", "other"]
+
+
+@op("reading.open", effect="write")
+def reading_open(ctx: Ctx,
+                 purpose: Annotated[str | None, Field(description="这次任务的目的：要做成什么、为什么用 burrowl")] = None,
+                 agent: Annotated[str | None, Field(description="你是哪个 agent（如 claude-code、codex）")] = None,
+                 agent_session: Annotated[str | None, Field(description="agent 自己的会话号（钩子或运行环境告诉你时填，用于对应）")] = None,
+                 forked_from: Annotated[str | None, Field(description="从已有阅读会话分叉出来时填原会话号（ses_…）：复制它当时的工作集")] = None) -> dict:
+    """打开阅读会话（设计稿 18）：一个 agent 任务会话对应一个阅读会话，第一次用 burrowl 时调用。返回会话号（请记进你的
+    任务列表或进度文件）、工作集、文件清单与常见的上下文文件位置；之后本连接的调用都记在这个会话下。
+    压缩、恢复或 MCP 重启后用 reading_resume 接回。"""
+    from . import agent_setup, runtime  # noqa: PLC0415
+    ctx.ws.inspection.guard_original_write(ctx.actor)
+    out = ctx.ws.reading.open(ctx.actor, purpose=purpose, agent=agent, agent_session=agent_session,
+                              forked_from=forked_from, fixed=runtime.session_fixed() and ctx.channel == "mcp")
+    if ctx.channel == "mcp":
+        runtime.attach_session(out["session_id"])
+        if text := agent_setup.notice(agent_setup.ensure()):  # D-23：说明文件里的固定文字，缺了就补写并提示
+            out["notice"] = text
+    return out
+
+
+@op("reading.resume", effect="write")
+def reading_resume(ctx: Ctx,
+                   session_id: Annotated[str | None, Field(description="要接回的阅读会话号（ses_…）；省略时是当前会话")] = None,
+                   reason: Annotated[Literal["compact", "resume", "restart", "unknown"], Field(
+                       description="compact 上下文被压缩 / resume 会话恢复 / restart MCP 重启 / unknown")] = "unknown") -> dict:
+    """压缩、恢复或 MCP 重启之后接回阅读会话：记一条上下文边界，返回完整工作集（与你的记忆冲突时以它为准）、
+    文件清单及变化、边界前读过之后没再读的原件段落（stale_reads）与核对规程；核对后用 context_check 提交。"""
+    from . import runtime  # noqa: PLC0415
+    out = ctx.ws.reading.resume(ctx.actor, session_id, reason=reason,
+                                fixed=runtime.session_fixed() and ctx.channel == "mcp")
+    if ctx.channel == "mcp":
+        runtime.attach_session(out["session_id"])
+    return out
+
+
+@op("context.update", effect="write")
+def context_update(ctx: Ctx,
+                   set: Annotated[list[dict] | None, Field(  # noqa: A002
+                       description="新增或改写的项 [{key?, kind, text, refs?, said?}]：带 key（如 C-3）改写那一项，不带是新增；"
+                                   "kind 取 goal 目标 / constraint 约束 / decision 决定 / lesson 经验教训 / finding 认知；"
+                                   "text ≤300 字，写当前最终状态（修正就改写，不写\"原来…后来…\"）；refs 填依据的条目 ID；"
+                                   "said 填用户在对话里的原话（口述的约束或修改）")] = None,
+                   remove: Annotated[list[str] | None, Field(description="删除的项（已完成的目标、不再适用的约束……），填 key")] = None,
+                   purpose: Annotated[str | None, Field(description="改写目的")] = None) -> dict:
+    """改工作集（设计稿 18）：工作集只写现在是什么——目标、约束、决定、经验教训、认知，每项只保留最新状态；
+    错误有复用价值时提炼成 lesson。工作集会在压缩后被重新加载，保持简洁（有预算，超出时提示）。"""
+    ctx.ws.inspection.guard_original_write(ctx.actor)
+    return ctx.ws.reading.update(ctx.actor, set=set, remove=remove, purpose=purpose)
+
+
+@op("context.get", effect="write")
+def context_get(ctx: Ctx, since_version: Annotated[int | None, Field(
+        description="只要这个版本之后的改动（人在工作台改了工作集时，提示里会给出）")] = None) -> dict:
+    """拉取当前会话的工作集；since_version 给了只返回改动的项与删除的 key。"""
+    return ctx.ws.reading.get_working_set(ctx.actor, since_version)
+
+
+@op("context.files", effect="write")
+def context_files(ctx: Ctx,
+                  add: Annotated[list[dict] | None, Field(
+                      description="登记你实际在用的上下文文件 [{path, kind, note?}]：path 是绝对路径；kind 取 rules 规则 / "
+                                  "memory 记忆 / plan 计划 / progress 进度 / handoff 交接 / transcript 对话记录 / other")] = None,
+                  remove: Annotated[list[str] | None, Field(description="不再使用的文件路径（撤销登记，历史保留）")] = None,
+                  confirm: Annotated[bool, Field(description="确认清单完整（开始时、压缩或恢复后、交接前各确认一次，没变化也确认）")] = False) -> dict:
+    """维护上下文文件清单（设计稿 18）：人在工作台按清单查看这些文件；handoff、plan、progress 三类登记与确认时留快照。"""
+    ctx.ws.inspection.guard_original_write(ctx.actor)
+    return ctx.ws.reading.files(ctx.actor, register=add, unregister=remove, confirm=confirm)
+
+
+@op("context.check", effect="write")
+def context_check(ctx: Ctx,
+                  conflicts: Annotated[list[dict] | None, Field(
+                      description="工作集与你当前上下文的冲突 [{key?, text}]：说清哪里不一致；没有冲突给空")] = None,
+                  files_confirmed: Annotated[bool, Field(description="文件清单已核对完整")] = False,
+                  note: Annotated[str | None, Field(description="补充说明")] = None) -> dict:
+    """reading_resume 之后提交核对结果（没有冲突也提交）：冲突进人的待处理队列，由人在会话页处理。"""
+    return ctx.ws.reading.check(ctx.actor, conflicts=conflicts, files_confirmed=files_confirmed, note=note)
+
+
+@op("context.edit", effect="user")
+def context_edit(ctx: Ctx, session_id: str, set: list[dict] | None = None,  # noqa: A002
+                 remove: list[str] | None = None, purpose: str | None = None) -> dict:
+    """人在会话页编辑工作集（新增、改写、删除）；AI 下次调用 burrowl 时会收到提示并拉取改动。"""
+    ctx.actor.require_human("编辑工作集")
+    return ctx.ws.reading.update(ctx.actor, set=set, remove=remove, purpose=purpose, session_id=session_id)
+
+
+@op("context.dismiss", effect="user")
+def context_dismiss(ctx: Ctx, session_id: str, check_id: str, index: int) -> dict:
+    """人忽略核对报出的一条冲突（从待处理队列移除）。"""
+    return ctx.ws.reading.dismiss(ctx.actor, session_id, check_id, index)
+
+
 @op("reading.note", effect="write")
 def reading_note(ctx: Ctx,
-                 purpose: Annotated[str | None, Field(description="目前工作的目的：为什么在读 burrowl，要回答什么问题")] = None,
-                 findings: Annotated[list[dict] | None, Field(description="到目前为止得到的认知，整份替换上一次：每项 {text, refs?}，refs 填依据的条目 ID（原件段落、判断、事实记录等）")] = None,
-                 handoff: Annotated[str | None, Field(description="可交接或用于写作的 handoff 全文（Markdown）。agent 已有自己的 handoff 文件时，把内容提交进来；没有就直接写")] = None,
-                 handoff_source: Annotated[str | None, Field(description="handoff 文件的绝对路径（.md/.txt）。给了，人在工作台点击阅读时会实时读这个文件；读不到时显示你提交的 handoff 快照")] = None) -> dict:
-    """维护本次阅读会话的笔记，人在工作台首页的"阅读会话"里看（设计稿 13）。查询 burrowl 的会话里，开始时写目的，
-    有新认知或阶段结束时更新 findings 与 handoff；各字段只带要更新的，没给的沿用上一次。这是过程笔记，不能作为结论的依据。"""
+                 purpose: Annotated[str | None, Field(description="目的")] = None,
+                 findings: Annotated[list[dict] | None, Field(description="认知，整份替换：每项 {text, refs?}")] = None,
+                 handoff: Annotated[str | None, Field(description="handoff 全文快照")] = None,
+                 handoff_source: Annotated[str | None, Field(description="handoff 文件的绝对路径")] = None) -> dict:
+    """旧版阅读会话笔记（设计稿 13），保留给旧客户端：已由 reading_open、context_update、context_files 代替，请改用它们。"""
     ctx.ws.inspection.guard_original_write(ctx.actor)
     return ctx.ws.reading.note(ctx.actor, purpose=purpose, findings=findings, handoff=handoff,
                                handoff_source=handoff_source)
@@ -762,22 +862,23 @@ def reading_note(ctx: Ctx,
 
 @op("reading.list")
 def reading_list(ctx: Ctx, limit: Annotated[int, Field(ge=1, le=100)] = 30) -> list[dict]:
-    """最近的 AI 阅读会话：目的、检索与读原件的次数、已得认知条数、是否有 handoff、最后活跃时间。"""
+    """最近的 AI 阅读会话：目的、工作集项数、状态灯（文件清单已确认、边界后已核对、待处理条数）、最后活跃时间。"""
     return ctx.ws.reading.sessions(limit)
 
 
 @op("reading.get")
 def reading_get(ctx: Ctx, session_id: Annotated[str | None, Field(description="会话 ID；默认当前会话")] = None) -> dict:
-    """一个阅读会话的全部内容：目的、认知、handoff，以及这次读过的原件段落、检索命中的条目、写下的判断。"""
+    """一个阅读会话的全部内容：状态灯、工作集、待处理、文件清单、压缩报告、边界前读过的段落、读了什么、工作集历史。"""
     return ctx.ws.reading.get(session_id or ctx.actor.session_id)
 
 
-@op("reading.handoff_file")
-def reading_handoff_file(ctx: Ctx, session_id: str) -> dict:
-    """实时读这个会话登记的 handoff 文件（只给工作台，人点击阅读时调用；MCP 不可用）。"""
+@op("reading.file")
+def reading_file(ctx: Ctx, session_id: str, path: str,
+                 snapshot: Annotated[str | None, Field(description="快照的 sha256；省略时实时读文件")] = None) -> dict:
+    """查看会话登记过的一个上下文文件（只给工作台，人点击时调用；MCP 不可用）。"""
     if ctx.channel != "http":
-        raise BurrowlError("FORBIDDEN", "实时读取 handoff 文件只能由人在工作台里点击")
-    return ctx.ws.reading.handoff_file(session_id)
+        raise BurrowlError("FORBIDDEN", "查看上下文文件只能由人在工作台里点击")
+    return ctx.ws.reading.read_file(session_id, path, snapshot)
 
 
 # ---------- agent ----------
