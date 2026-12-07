@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 import type { Mark, ViewerProps } from "../../reader/contract";
 import "./docx.css";
+import { widenPagesToContent } from "./fit";
 
 const norm = (s: string) => s.replace(/\s+/g, "").slice(0, 40);
 
@@ -23,6 +24,7 @@ export default function DocxPreviewViewer(props: ViewerProps) {
         if (cancelled || !host.current || !style.current) return;
         await renderAsync(blob, host.current, style.current, { inWrapper: true, breakPages: false, renderComments: false, renderChanges: false });
         if (cancelled || !host.current) return;
+        widenPagesToContent(host.current);
         const elements = Array.from(host.current.querySelectorAll("article > p, article > table, article > div > p, article h1, article h2, article h3")) as HTMLElement[];
         const map = new Map<string, HTMLElement>();
         let cursor = 0;

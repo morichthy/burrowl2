@@ -8,6 +8,7 @@ import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { fetchArtifactBytes, pageUrl } from "../api";
 import { JUDGMENT_KIND } from "../labels";
 import { IdLink, Time } from "../ui";
+import { widenPagesToContent } from "../viewers/docx-preview/fit";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -377,6 +378,7 @@ export function DocxOriginal({ ctx, unit, onFallback }: { ctx: MarkCtx; unit: an
         if (cancelled || !host.current || !style.current) return;
         await renderAsync(blob, host.current, style.current, { inWrapper: true, breakPages: true, renderComments: false, renderChanges: false });
         if (cancelled || !host.current) return;
+        widenPagesToContent(host.current);
         const elements = Array.from(host.current.querySelectorAll("article > p, article > table, article > div > p")) as HTMLElement[];
         let cursor = 0;
         let matched = 0;

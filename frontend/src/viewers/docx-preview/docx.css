@@ -1,6 +1,11 @@
 /* docx-preview 阅读器：连续展开的文档放在灰底上，段落标记用左边线与底色 */
 .bw-docx { height: 100%; overflow: auto; background: var(--reader-bg, #e8e8e6); color-scheme: light; }
 .bw-docx .docx-wrapper { background: transparent; padding: 16px 0; }
+/* 外层是 align-items: center 的 flex：纸比窗口宽时左侧会溢出到滚动起点之外、滚不到。
+   让外层至少和最宽的纸一样宽，超出部分就成为可横向滚动的区域 */
+.bw-docx .docx-wrapper { width: max-content; min-width: 100%; box-sizing: border-box; }
+/* 表格里的长网址、长编号等不可断开的字符串会把列撑宽、表格超出纸张；和 Word 一样放不下时就地断开 */
+.bw-docx td span, .bw-docx th span { overflow-wrap: anywhere; }
 .bw-docx .docx-wrapper > section.docx { box-shadow: 0 1px 3px rgb(0 0 0 / 18%); margin-bottom: 6px; }
 .bw-docx [data-key] { cursor: pointer; border-radius: 2px; }
 .bw-docx .bw-read { box-shadow: -4px 0 0 rgb(37 99 235 / 60%); }
