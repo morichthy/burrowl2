@@ -50,14 +50,14 @@ setup.cmd -NoModels       完整包用：只装程序，不动模型
 
 模型与程序版本分开存放：模型在 `<安装根目录>\models\`，各程序版本共用，升级程序时不复制也不删除。安装时按 `models-pack.json` 逐个文件核对 SHA256，已有且相同的不再复制，所以先装完整包、之后只装程序更新包即可；换了模型才需要新的完整包或模型包。完整包带的模型：`jina-embeddings-v2-base-zh`（向量检索，默认开）、`cross-encoder`（重排，默认关）。**MinerU（版面与公式引擎）不随包提供**，需要时按"设置 → 模型与引擎"自行安装，不装也不影响其他功能。装完后：`burrowl init <新的数据目录>`，然后 `burrowl start` 或从开始菜单打开"burrowl 工作台"。更新已有安装后，在工作台首页点"重启服务"并重启 AI 客户端的 MCP 服务。
 
-**升级到 2.5.1（从 2.4.x 或 2.5.0）**：
+**升级到 2.5.2（从 2.4.x 或 2.5.x）**：
 
-1. 下载 `burrowl-2.5.1-win64.zip`（程序更新包，不含模型），解压后在文件夹里运行 `setup.cmd`：装到上次的安装根目录，已有模型保留。数据目录不用迁移，2.4.x 的数据照常打开；旧的阅读会话笔记会显示在新的会话页里。从 2.5.0 升级只需要这一步和第 2 步。
+1. 下载 `burrowl-2.5.2-win64.zip`（程序更新包，不含模型），解压后在文件夹里运行 `setup.cmd`：装到上次的安装根目录，已有模型保留。数据目录不用迁移，2.4.x 的数据照常打开；旧的阅读会话笔记会显示在新的会话页里。从 2.5.x 升级只需要这一步和第 2 步。
 2. 在工作台首页点"重启服务"（或运行 `burrowl restart`），浏览器按 Ctrl+F5 刷新；重启 AI 客户端的 burrowl MCP 服务（或开新对话）。
 3. 阅读会话的规程会在 AI 第一次调用 `reading_open` 时自动写进 agent 的用户级说明文件（`~/.claude/CLAUDE.md`、`~/.codex/AGENTS.md`，会告诉你写到了哪里）；想现在就写，运行 `burrowl agent-setup`。
 4. 可选：装上钩子，让压缩、恢复时自动接回阅读会话，见下文"长对话的上下文管理：说明文件与钩子"。钩子命令写 `<安装根目录>/bin/burrowl.cmd` 的完整路径（Claude Code 在 Windows 上用 Git Bash 跑钩子，裸名 `burrowl` 找不到）；装好后新开的 agent 会话才生效。
 
-第一次安装用 `burrowl-2.5.1-win64-full.zip`（程序 + 模型），步骤同上，装完后 `burrowl init <新的数据目录>`。
+第一次安装用 `burrowl-2.5.2-win64-full.zip`（程序 + 模型），步骤同上，装完后 `burrowl init <新的数据目录>`。
 
 构建这些包（开发者）：`uv run python packaging/build.py --models <模型目录> --models-pack`；模型文件清单在 `packaging/models.json`。
 

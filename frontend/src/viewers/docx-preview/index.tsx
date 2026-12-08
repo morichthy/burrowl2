@@ -1,15 +1,20 @@
 // docx-preview 阅读器（设计稿 03 D-09）：在浏览器里把 Word 文档排成 HTML，连续展开（不分页）。
 // 标注方式 text：渲染出的段落与表格按文字依次对应到抽取的版式块（设计稿 02 D-08 实现修订），对上的元素加标记。
+// 缩放（设计稿 03 D-21）：按阅读器的缩放选项给每节设 CSS zoom，默认"适合宽度"，宽表格所在的节单独缩小到放得下。
 import { useEffect, useRef } from "react";
 import type { Mark, ViewerProps } from "../../reader/contract";
 import "./docx.css";
-import { widenPagesToContent } from "./fit";
+import { stepZoom, zoomPages } from "./fit";
+import { renderDocx } from "./render";
 
 const norm = (s: string) => s.replace(/\s+/g, "").slice(0, 40);
 
 export default function DocxPreviewViewer(props: ViewerProps) {
-  const { source, marks, marksVisible, highlight } = props;
+  const { source, marks, marksVisible, highlight, options } = props;
+  const box = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
+  const zoomMode = useRef(options.zoom || "page-width");
+  const percent = useRef(100);
   const style = useRef<HTMLDivElement>(null);
   const byKey = useRef(new Map<string, HTMLElement>());
   const live = useRef(props);
@@ -19,12 +24,11 @@ export default function DocxPreviewViewer(props: ViewerProps) {
     let cancelled = false;
     (async () => {
       try {
-        const { renderAsync } = await import("docx-preview");
-        const blob = new Blob([await source.bytes()]);
+        const data = await source.bytes();
         if (cancelled || !host.current || !style.current) return;
-        await renderAsync(blob, host.current, style.current, { inWrapper: true, breakPages: false, renderComments: false, renderChanges: false });
+        await renderDocx(data, host.current, style.current, { breakPages: false, math: source.docxMath, cancelled: () => cancelled });
         if (cancelled || !host.current) return;
-        widenPagesToContent(host.current);
+        applyZoom();
         const elements = Array.from(host.current.querySelectorAll("article > p, article > table, article > div > p, article h1, article h2, article h3")) as HTMLElement[];
         const map = new Map<string, HTMLElement>();
         let cursor = 0;
@@ -43,7 +47,7 @@ export default function DocxPreviewViewer(props: ViewerProps) {
         }
         byKey.current = map;
         paint();
-        live.current.onReady({ scrollTo });
+        live.current.onReady({ scrollTo, zoom });
         const anchor = live.current.marks.find((m) => m.state.anchor);
         if (anchor) scrollTo(anchor.key);
       } catch (e) {
@@ -70,6 +74,39 @@ export default function DocxPreviewViewer(props: ViewerProps) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(paint, [marks, marksVisible, highlight]);
 
+  function applyZoom() {
+    if (!host.current || !box.current) return;
+    percent.current = zoomPages(host.current, box.current, zoomMode.current);
+    live.current.onZoom?.(percent.current);
+  }
+
+  function zoom(z: string) {
+    zoomMode.current = z === "in" || z === "out" ? stepZoom(percent.current, z) : z;
+    applyZoom();
+  }
+
+  // 偏好里的缩放变了
+  useEffect(() => {
+    zoomMode.current = options.zoom || "page-width";
+    applyZoom();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [options.zoom]);
+
+  // 容器宽度变化（切换对照视图、收起侧栏、窗口缩放）后，按"适合宽度 / 整页 / 自动"重新计算
+  useEffect(() => {
+    const el = box.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let last = el.clientWidth;
+    const ro = new ResizeObserver(() => {
+      if (Math.abs(el.clientWidth - last) < 4 || /^\d+$/.test(zoomMode.current)) return;
+      last = el.clientWidth;
+      applyZoom();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   function scrollTo(key: string) {
     const el = byKey.current.get(key);
     if (!el) return;
@@ -79,7 +116,7 @@ export default function DocxPreviewViewer(props: ViewerProps) {
   }
 
   return (
-    <div className="bw-docx">
+    <div className="bw-docx" ref={box}>
       <div ref={style} />
       <div
         ref={host}

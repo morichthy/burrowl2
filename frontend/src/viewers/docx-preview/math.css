@@ -1,0 +1,11 @@
+/* Word 公式（math.ts）：用 Word 自己的公式字体 Cambria Math 排版；没有时依次用其他 OpenType 数学字体 */
+.bw-omath math, .bw-omath-display math, math.bw-omath-lib {
+  font-family: "Cambria Math", "STIX Two Math", "Latin Modern Math", math;
+}
+/* 行间公式：整行一块，不受段落首行缩进影响；三列网格让公式相对整行居中、编号贴右边距（与 Word 一致） */
+.bw-omath-display { display: block; text-indent: 0; margin: 0.2em 0; }
+.bw-eq-row { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; }
+.bw-eq math { margin: 0; }
+.bw-eq-no { justify-self: end; white-space: nowrap; }
+.bw-jc-left .bw-eq-row { grid-template-columns: 0 auto 1fr; }
+.bw-jc-right .bw-eq-row { grid-template-columns: 1fr auto 0; }

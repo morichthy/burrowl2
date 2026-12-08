@@ -2,7 +2,7 @@
 // 外壳负责工具栏、侧栏（段落、引用、目录）、对照与文字视图、锚点跳转；原件怎么显示交给可更换的阅读器（registry.ts）。
 // 判断与框架页条目打开宽版排版：正文居中，右侧是它的引用。
 import { useEffect, useMemo, useRef, useState, type ComponentType } from "react";
-import { blobUrl, call, fetchArtifactBytes, fetchEngineConfig, fileUrl, pageUrl } from "../api";
+import { blobUrl, call, fetchArtifactBytes, fetchDocxMath, fetchEngineConfig, fileUrl, pageUrl } from "../api";
 import { CopyEntryId, EntryName } from "../entryLabels";
 import { FORMAT, JUDGMENT_KIND, LINK_REL } from "../labels";
 import { UnitSection, type Ctx } from "../pages/Artifact";
@@ -73,6 +73,7 @@ function ArtifactReader({ id, anchor }: { id: string; anchor: string }) {
       units: layer.units,
       text: layer.format === "text" ? (layer.units[0]?.text ?? "") : undefined,
       engine: (name) => fetchEngineConfig(id, name),
+      docxMath: layer.format === "docx" ? () => fetchDocxMath(id) : undefined,
     };
     // layer 重新加载（确认、重新抽取）时不重建来源，阅读器不必重新打开文档
     // eslint-disable-next-line react-hooks/exhaustive-deps

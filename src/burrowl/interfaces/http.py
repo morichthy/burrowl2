@@ -27,7 +27,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from ..core.actor import Actor
 from ..core.errors import HTTP_STATUS, BurrowlError
 from ..core.ids import new_id
-from ..services import extractors
+from ..services import extractors, omml
 from ..services.workspace import Workspace
 from . import engines
 from .pool import WorkspacePool
@@ -207,6 +207,22 @@ def create_app(pool: WorkspacePool | Workspace, token: str) -> FastAPI:
         return FileResponse(path, media_type="text/plain; charset=x-user-defined",
                             headers={"Cache-Control": "private, max-age=31536000, immutable",
                                      "X-Content-Type-Options": "nosniff"})
+
+    @app.get("/api/artifact/{artifact_id}/docx/math")
+    def docx_math(artifact_id: str, request: Request):
+        """Word 正文里每条公式的 LaTeX 与 Word 编号，按文档顺序（docx-preview 原样显示用，设计稿 03 D-21）。
+        每次从原件现算，不存储；不是 Word 或打不开时返回空清单，前端保留库自己的显示。"""
+        try:
+            ws = workspace(request)
+            with ws.lock:
+                path = ws.artifacts.file_path(ws.artifacts._artifact(artifact_id))
+        except BurrowlError as exc:
+            return problem(exc)
+        try:
+            items = omml.docx_math(Path(path).read_bytes())
+        except Exception:  # noqa: BLE001  不是 docx、缺 document.xml、XML 损坏
+            items = []
+        return {"items": items}
 
     @app.get("/api/artifact/{artifact_id}/snapshot/bytes")
     def snapshot_bytes(artifact_id: str, request: Request):

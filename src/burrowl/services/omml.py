@@ -363,3 +363,58 @@ def formula_block(parts: list[tuple[str, str]], **extra) -> dict:
             block["latex_parts"] = latex
         block["latex_source"] = {"method": OMML_METHOD, "fidelity": "parsed"}
     return block
+
+
+# ---------- Word 原样显示用的公式清单 ----------
+def _split_number(row):
+    """Word 行间公式的编号：在多行公式（m:eqArr）的一行里输入 "公式#(1-1)"，Word 把 # 之后的内容排在右边距。
+    返回 (去掉编号的这一行, 编号的 LaTeX；没有编号时为 None)。传入的行会被改写，调用方先复制。"""
+    hit = next((t for t in row.iter(_m("t")) if "#" in (t.text or "")), None)
+    if hit is None:
+        return row, None
+    before, after = hit.text.split("#", 1)
+    hit.text = before
+    number = [_text(after)]
+    node = hit.getparent()  # m:r
+    while node is not None and node is not row:  # 每一层上，编号所在节点之后的兄弟都属于编号
+        for sib in list(node.itersiblings()):
+            number.append(_element(sib) if isinstance(sib.tag, str) else "")
+            sib.getparent().remove(sib)
+        node = node.getparent()
+    return row, " ".join("".join(number).split()) or None
+
+
+def _key(el) -> str:
+    """公式里全部文字（m:t）中的字母与数字：前端用它核对渲染出的公式与这里的条目是否对应。"""
+    return "".join(c for t in el.iter(_m("t")) for c in (t.text or "") if c.isalnum())
+
+
+def docx_math(data: bytes) -> list[dict]:
+    """Word 正文（word/document.xml）里的每条公式（m:oMath），按文档顺序：
+    {key, display（行间公式）, jc（行间公式的对齐：center / left / right）, rows: [{latex, number}]}。
+    docx-preview 原样显示时用它把库自己转写的公式换成按 LaTeX 排版的公式（设计稿 03 D-21）。
+    只有一个多行公式（m:eqArr）且带 Word 编号（#）时按行拆开，每行带编号；其余整条公式一行。"""
+    import copy  # noqa: PLC0415
+    import io  # noqa: PLC0415
+    import zipfile  # noqa: PLC0415
+
+    from lxml import etree  # noqa: PLC0415
+
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        root = etree.fromstring(z.read("word/document.xml"))
+    items = []
+    for omath in root.iter(_m("oMath")):
+        para = omath.getparent()
+        display = is_math(para, "oMathPara")
+        jc = (_val(para, ["oMathParaPr", "jc"], "centerGroup") if display else None) or "centerGroup"
+        item = {"key": _key(omath), "display": display, "jc": "center" if jc.startswith("center") else jc}
+        body = [c for c in omath if isinstance(c.tag, str) and not _local(c).endswith("Pr")]
+        rows = None
+        if display and len(body) == 1 and is_math(body[0], "eqArr"):
+            split = [_split_number(copy.deepcopy(e)) for e in body[0].findall(_m("e"))]
+            if any(n for _, n in split):
+                rows = [{"latex": " ".join(convert(e).split()), "number": n}
+                        for e, n in split]
+        item["rows"] = rows or [{"latex": to_latex(omath), "number": None}]
+        items.append(item)
+    return items

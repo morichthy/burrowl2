@@ -5,10 +5,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as pdfjs from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-import { fetchArtifactBytes, pageUrl } from "../api";
+import { fetchArtifactBytes, fetchDocxMath, pageUrl } from "../api";
 import { JUDGMENT_KIND } from "../labels";
 import { IdLink, Time } from "../ui";
-import { widenPagesToContent } from "../viewers/docx-preview/fit";
+import { zoomPages } from "../viewers/docx-preview/fit";
+import { renderDocx } from "../viewers/docx-preview/render";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -364,6 +365,7 @@ export function SnapshotSlide({ ctx, unit }: { ctx: MarkCtx; unit: any }) {
 const norm = (s: string) => s.replace(/\s+/g, "").slice(0, 40);
 
 export function DocxOriginal({ ctx, unit, onFallback }: { ctx: MarkCtx; unit: any; onFallback: (why: string) => void }) {
+  const outer = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const style = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState<number | null>(null);
@@ -373,12 +375,11 @@ export function DocxOriginal({ ctx, unit, onFallback }: { ctx: MarkCtx; unit: an
     let cancelled = false;
     (async () => {
       try {
-        const { renderAsync } = await import("docx-preview");
-        const blob = new Blob([await fetchArtifactBytes(ctx.id)]);
+        const data = await fetchArtifactBytes(ctx.id);
         if (cancelled || !host.current || !style.current) return;
-        await renderAsync(blob, host.current, style.current, { inWrapper: true, breakPages: true, renderComments: false, renderChanges: false });
+        await renderDocx(data, host.current, style.current, { breakPages: true, math: () => fetchDocxMath(ctx.id), cancelled: () => cancelled });
         if (cancelled || !host.current) return;
-        widenPagesToContent(host.current);
+        fit();
         const elements = Array.from(host.current.querySelectorAll("article > p, article > table, article > div > p")) as HTMLElement[];
         let cursor = 0;
         let matched = 0;
@@ -418,9 +419,26 @@ export function DocxOriginal({ ctx, unit, onFallback }: { ctx: MarkCtx; unit: an
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx.id, unit?.extraction_id]);
+  // 按栏宽缩小到放得下（不放大，最大 100%），宽表格所在的页单独再缩小；栏宽变化时重算（设计稿 03 D-21）
+  const fit = () => {
+    if (host.current && outer.current) zoomPages(host.current, outer.current, "page-width", 1);
+  };
+  useEffect(() => {
+    const el = outer.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let last = el.clientWidth;
+    const ro = new ResizeObserver(() => {
+      if (Math.abs(el.clientWidth - last) < 4) return;
+      last = el.clientWidth;
+      fit();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const segs = selected !== null ? blockMarks(ctx, unit, selected).segs : [];
   return (
-    <div className="docx-original">
+    <div className="docx-original" ref={outer}>
       {state === "loading" && <p className="muted">正在按原样排版 Word 文档…</p>}
       <div ref={style} />
       <div

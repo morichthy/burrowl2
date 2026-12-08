@@ -1,4 +1,5 @@
 // 工作台调用后端的唯一入口：POST /api/ops/{name}。token 来自网址 ?token=，保存在 sessionStorage。
+import type { DocxMathItem } from "./reader/contract";
 
 const KEY = "burrowl-token";
 
@@ -95,6 +96,20 @@ export async function fetchArtifactBytes(artifactId: string, what: "bytes" | "sn
     throw new ApiError(body?.code ?? "HTTP_ERROR", body?.message ?? `原件读取失败（${res.status}）`, body?.details);
   }
   return res.arrayBuffer();
+}
+
+// Word 正文里每条公式的 LaTeX 与 Word 编号（docx-preview 原样显示用，设计稿 03 D-21）。取不到时返回空清单，阅读器保留库自己的显示。
+export async function fetchDocxMath(artifactId: string): Promise<DocxMathItem[]> {
+  const headers: Record<string, string> = { "x-burrowl-token": token() };
+  const db = currentDb();
+  if (db) headers["x-burrowl-data"] = db;
+  try {
+    const res = await fetch(`./api/artifact/${artifactId}/docx/math`, { headers });
+    const body = await res.json();
+    return res.ok && Array.isArray(body?.items) ? body.items : [];
+  } catch {
+    return [];
+  }
 }
 
 // clip：只要页面上的一块（块的 box，占页面的比例），用于公式等的裁切图（设计稿 03 D-16）

@@ -474,6 +474,37 @@ def test_omml_regression_cases_from_word():
     assert got == [{"latex": c["latex"], "text": c["text"]} for c in expected]
 
 
+# numbered-equations.docx：本机 Word 经 COM 生成的论文式样文档（多级标题编号、带章节号的题注、三线表、浮动图），
+# 三条行间公式，前两条用 Word 的编号写法"公式#(1-1)"（存成 m:eqArr 里 # 之后跟一个括号）
+def test_docx_math_for_faithful_view(ws, ai, files):
+    """docx-preview 原样显示用的公式清单（设计稿 03 D-21）：按文档顺序、编号单独拆出、key 用于前端核对。"""
+    from burrowl.services import omml
+    items = omml.docx_math((OFFICE / "numbered-equations.docx").read_bytes())
+    assert [i["display"] for i in items] == [True, True, True] and {i["jc"] for i in items} == {"center"}
+    assert items[0]["rows"] == [{"latex": r"x=\frac{-b\pm \sqrt{b^{2}-4ac}}{2a}", "number": r"\left( 1-1 \right)"}]
+    assert items[1]["rows"][0]["number"] == r"\left( 1-2 \right)" and "#" not in items[1]["rows"][0]["latex"]
+    assert items[2]["rows"] == [{"number": None,
+                                 "latex": r"A=\left[ \begin{matrix} a_{11} & a_{12} \\ a_{21} & a_{22} \end{matrix} \right]"}]
+    assert items[0]["key"] == "xbb24ac2a11"  # 全部 m:t 文字里的字母与数字，含编号
+    # 没有编号的文档：每条 m:oMath 一项，行内公式 display=False，行间公式的 LaTeX 与抽取层一致
+    data = (OFFICE / "formula-word.docx").read_bytes()
+    items = omml.docx_math(data)
+    assert any(not i["display"] for i in items) and all(r["number"] is None for i in items for r in i["rows"])
+    blocks = ws.extraction.layer(register(ws, ai, files("f.docx", data))["id"])["units"][0]["blocks"]
+    # 表格单元格里的公式也在清单里（抽取层把它留在表格块里，不单独成公式块）
+    assert [i["rows"][0]["latex"] for i in items if i["display"]] == \
+        [b["latex"] for b in blocks if b["type"] == "formula"] + ["a^{2}+b^{2}=c^{2}"]
+    # HTTP：需要 token；不是 Word 的原件返回空清单（前端保留库自己的显示）
+    art = register(ws, ai, files("n.docx", (OFFICE / "numbered-equations.docx").read_bytes()))
+    other = register(ws, ai, files("a.pdf", text_pdf(["Hello"])))
+    client = TestClient(create_app(ws, "tok"))
+    assert client.get(f"/api/artifact/{art['id']}/docx/math").status_code == 403
+    got = client.get(f"/api/artifact/{art['id']}/docx/math", headers={"x-burrowl-token": "tok"}).json()
+    assert len(got["items"]) == 3 and got["items"][0]["rows"][0]["number"] == r"\left( 1-1 \right)"
+    assert client.get(f"/api/artifact/{other['id']}/docx/math", headers={"x-burrowl-token": "tok"}).json() == \
+        {"items": []}
+
+
 def test_docx_office_formulas_become_latex_without_recognition(ws, ai, files):
     art = register(ws, ai, files("f.docx", (OFFICE / "formula-word.docx").read_bytes()),
                    kind="literature", source_class="external")

@@ -22,6 +22,16 @@ export type ViewerSource = {
   units: Unit[]; // 抽取层的单元（页、幻灯片、整篇文档…），带块
   text?: string; // 文本原件的全文（原样复制，fidelity=copy）
   engine?: (name: string) => Promise<{ api: string; config: unknown }>; // 外部阅读引擎的签名配置（设置里配置了才有）
+  docxMath?: () => Promise<DocxMathItem[]>; // Word 正文里每条公式的 LaTeX 与编号（docx-preview 用）
+};
+
+// Word 正文里的一条公式（m:oMath），按文档顺序（设计稿 03 D-21）。key 是公式文字里的字母与数字，用来核对对应关系；
+// 行间公式按 jc 对齐，rows 每行一条 LaTeX，number 是 Word 的公式编号（"公式#(1-1)" 里 # 之后的部分）的 LaTeX
+export type DocxMathItem = {
+  key: string;
+  display: boolean;
+  jc: string | null;
+  rows: { latex: string; number: string | null }[];
 };
 
 // 选阅读器时用到的环境：有没有页面快照、配置了哪些外部引擎

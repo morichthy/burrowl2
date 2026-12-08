@@ -26,7 +26,7 @@ export const VIEWERS: ViewerDef[] = [
     label: "docx-preview",
     formats: ["docx"],
     license: "Apache-2.0",
-    capabilities: ["flow", "text", "outline"],
+    capabilities: ["flow", "text", "outline", "zoom"],
     load: () => import("../viewers/docx-preview"),
   },
   {
