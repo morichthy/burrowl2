@@ -8,6 +8,7 @@ import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import "pdfjs-dist/web/pdf_viewer.css";
 import type { Mark, OutlineItem, ViewerProps } from "../../reader/contract";
 import "./pdfjs.css";
+import { groupLines, locateLine, normText, type PdfPageLines } from "./locate";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -52,6 +53,9 @@ export default function PdfjsViewer(props: ViewerProps) {
   const container = useRef<HTMLDivElement>(null);
   const state = useRef<State | null>(null);
   const flash = useRef<string | null>(null);
+  // 按文字定位到的块（Word 快照的标题没有页内位置）：key → 页与行的位置；每页的文字行按需取一次
+  const located = useRef<Map<string, { page: number; y: number }>>(new Map());
+  const pageLines = useRef<Promise<PdfPageLines[]> | null>(null);
   const live = useRef(props);
   live.current = props;
 
@@ -79,6 +83,13 @@ export default function PdfjsViewer(props: ViewerProps) {
       el.dataset.key = m.key;
       const [x, y, w, h] = m.box!;
       Object.assign(el.style, { left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%` });
+      layer.appendChild(el);
+    }
+    const f = flash.current ? located.current.get(flash.current) : undefined;
+    if (f && f.page === n) {
+      const el = document.createElement("div");
+      el.className = "bw-mark flash";
+      Object.assign(el.style, { left: "6%", top: `${Math.max(0, f.y - 0.028) * 100}%`, width: "88%", height: "3.6%" });
       layer.appendChild(el);
     }
     div.appendChild(layer);
@@ -120,6 +131,8 @@ export default function PdfjsViewer(props: ViewerProps) {
         });
         link.setViewer(viewer);
         state.current = { viewer, bus, find, doc, lastQuery: "" };
+        located.current = new Map();
+        pageLines.current = null;
         bus.on("pagesinit", () => {
           applyOptions();
           drawAll();
@@ -189,16 +202,60 @@ export default function PdfjsViewer(props: ViewerProps) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(drawAll, [marks, marksVisible, highlight]);
 
+  // 每页的文字按行分好（y 自上而下，0–1），整份文档只取一次
+  function readLines(doc: pdfjs.PDFDocumentProxy): Promise<PdfPageLines[]> {
+    pageLines.current ??= (async () => {
+      const out: PdfPageLines[] = [];
+      for (let n = 1; n <= doc.numPages; n++) {
+        const page = await doc.getPage(n);
+        const vp = page.getViewport({ scale: 1 });
+        const tc = await page.getTextContent();
+        const items = (tc.items as any[])
+          .filter((it) => typeof it.str === "string")
+          .map((it) => {
+            const [x, y] = vp.convertToViewportPoint(it.transform[4], it.transform[5]);
+            return { str: it.str, x: x / vp.width, y: y / vp.height };
+          });
+        out.push({ page: n, lines: groupLines(items) });
+      }
+      return out;
+    })();
+    return pageLines.current;
+  }
+
+  // 没有页内位置的块（Word 快照）：按文字在快照里找那一行；同名的按它在同名块里的先后
+  async function locate(m: Mark): Promise<{ page: number; y: number } | null> {
+    const s = state.current;
+    if (!s?.doc) return null;
+    if (located.current.has(m.key)) return located.current.get(m.key)!;
+    const first = (t: string) => t.split("\n")[0];
+    const text = first(m.text);
+    const same = live.current.marks.filter((x) => !x.page && x.type === m.type && normText(first(x.text)) === normText(text));
+    const hit = locateLine(await readLines(s.doc), text, Math.max(0, same.findIndex((x) => x.key === m.key)));
+    if (hit) located.current.set(m.key, hit);
+    return hit;
+  }
+
   function scrollTo(key: string) {
     const s = state.current;
     const m = live.current.marks.find((x) => x.key === key);
-    if (!s || !m?.page) return;
-    s.viewer.currentPageNumber = m.page;
+    if (!s || !m) return;
+    if (!m.page) {
+      void locate(m).then((hit) => hit && state.current === s && jump(key, hit.page, hit.y));
+      return;
+    }
+    jump(key, m.page, m.box?.[1]);
+  }
+
+  function jump(key: string, page: number, y?: number) {
+    const s = state.current;
+    if (!s) return;
+    s.viewer.currentPageNumber = page;
     window.setTimeout(() => {
-      const view = s.viewer.getPageView(m.page! - 1);
+      const view = s.viewer.getPageView(page - 1);
       const div: HTMLElement | undefined = view?.div;
       const box = container.current;
-      if (div && box && m.box) box.scrollTop = div.offsetTop + m.box[1] * div.clientHeight - box.clientHeight / 3;
+      if (div && box && y !== undefined) box.scrollTop = div.offsetTop + y * div.clientHeight - box.clientHeight / 3;
       flash.current = key;
       drawAll();
       window.setTimeout(() => {

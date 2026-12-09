@@ -696,7 +696,8 @@ $app.Visible = $false
 $app.DisplayAlerts = 0
 try {
   $d = $app.Documents.Open($env:BURROWL_IN, $false, $true, $false)
-  $d.ExportAsFixedFormat($env:BURROWL_OUT, 17)
+  # 17 = PDF；最后的 1 = 按标题生成书签（wdExportCreateHeadingBookmarks），快照的目录才能点
+  $d.ExportAsFixedFormat($env:BURROWL_OUT, 17, $false, 0, 0, 1, 1, 0, $true, $true, 1)
   $d.Close(0)
 } finally {
   if ($app.Documents.Count -eq 0) { $app.Quit() }
