@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 已实现（2026-12-16，未发布，用户确认方案后实施）；从[设计稿 19](19-process-files-and-source-snapshots.md) 的 J 组拆出，先于 19 实施；AC-09 已在一个小的真实数据目录上验证；D-09 的完整性检查是数据目录页的"文件完整性"按钮（`data.blob_audit`），没有放进定时检查 |
+| 状态 | 已实现（2026-12-16，2.6.0 发布，用户确认方案后实施）；从[设计稿 19](19-process-files-and-source-snapshots.md) 的 J 组拆出，先于 19 实施；AC-09 已在一个小的真实数据目录上验证；D-09 的完整性检查是数据目录页的"文件完整性"按钮（`data.blob_audit`），没有放进定时检查 |
 | 关系 | 扩展 `data.export` / `data.import`（DESIGN §3.4）；不依赖设计稿 19，但为它预留"不在本副本中"的显示与按类别跳过 blob 的入口；不改账本格式 |
 | 适用范围 | `services/portability.py`、`services/workspace.py`（路径映射、后台任务）、`services/checks.py`、`services/reading.py`、`services/extraction.py`（外部原件读取经路径映射）、`interfaces/ops.py`、`interfaces/cli.py`（`data copy`、进度输出）、`interfaces/install.py`（登记与切换）；前端数据目录页、底部状态栏与系统状态面板、设置页；README "数据目录" |
 | 维护方式 | 决定有变化时先改 §3；实现后稳定说明迁到 README / CORE / ARCHITECTURE，DEVELOPMENT_HISTORY 补记 |
