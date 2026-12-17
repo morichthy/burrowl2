@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { call, pinDb, switchDb } from "../api";
 import { Action, ErrorBox, Panel, Tag, useLoad } from "../ui";
+import { TransferPanels } from "./DataTransfer";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -91,6 +92,7 @@ export function Databases() {
           }}
         />
       </Panel>
+      <TransferPanels currentPath={list?.current_path} onChanged={reload} />
     </div>
   );
 }

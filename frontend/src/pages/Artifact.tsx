@@ -16,6 +16,7 @@ import { delegate, go, href } from "../router";
 import { Action, ErrorBox, IdLink, Tag, TeX, Time, useLoad } from "../ui";
 import { JOB_STATUS, runModelJob, useModels } from "../models";
 import { CopyText, DocxOriginal, PdfPageView, SegmentDetails, SnapshotSlide, mergeStats, usePdf, type BlockRef } from "./Faithful";
+import { fmtBytes } from "./DataTransfer";
 
 export { CopyText };
 
@@ -73,6 +74,13 @@ export function ArtifactView({ entry, anchor, onChanged }: { entry: any; anchor:
   return (
     <div className="artifact">
       <Summary entry={entry} layer={layer} stats={stats} />
+      {layer.not_in_copy && (
+        <div className="notice">
+          这份原件的文件不在本副本中：复制数据目录时跳过了（{fmtBytes(layer.not_in_copy.size)}）。来源数据目录：
+          <code className="data-path">{layer.not_in_copy.source}</code>
+          在来源目录里打开它，或者从来源目录不带跳过条件再复制一次，补齐本副本。
+        </div>
+      )}
       <Toolbar entry={entry} layer={layer} reload={reload} anchor={anchor} recog={recog} />
       <RecogSummary id={id} items={recog?.items ?? []} reload={reload} />
       <DigestInfo artifactId={id} />

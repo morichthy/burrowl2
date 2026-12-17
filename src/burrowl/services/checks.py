@@ -8,6 +8,7 @@
   发现变化后系统不自动处理：由人或 agent 把新文件登记为同一原件的新版本（version_of，设计稿 10 D-01），走现有的传播。
 """
 import json
+import os
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
@@ -51,8 +52,11 @@ class SourceCheck:
             previous = self._load().get("files", {})
             files, problems = {}, []
             for art in self._targets():
-                path = Path(art["data"].get("path", ""))
-                entry = {"path": str(path), "title": art["data"].get("title")}
+                recorded = art["data"].get("path", "")
+                path = self.ws.map_path(recorded)  # 设计稿 20 D-14：账本里的路径不改，检查映射后的位置
+                entry = {"path": recorded, "title": art["data"].get("title")}
+                if str(path) != str(Path(recorded)):
+                    entry["mapped_path"] = str(path)
                 if not path.is_file():
                     entry["status"] = "missing"
                 else:
@@ -90,7 +94,7 @@ class SourceCheck:
         state = self._load()
         problems = [{"artifact_id": k, **v} for k, v in state.get("files", {}).items() if v.get("status") != "ok"]
         return {**self._summary(state), "problems": problems,
-                "referenced_total": len(self._targets())}
+                "referenced_total": len(self._targets()), "moved_prefix": moved_prefix(problems)}
 
     def due(self, now: datetime | None = None) -> bool:
         """定时检查是否到期：开启了定时、且从没查过或上次检查（不论手动还是定时）已超过间隔。"""
@@ -102,3 +106,16 @@ class SourceCheck:
             return True
         now = now or datetime.now(UTC)
         return (now - datetime.fromisoformat(last)).total_seconds() >= hours * 3600
+
+
+def moved_prefix(problems: list[dict]) -> str | None:
+    """丢失的外部原件有两份以上、且在同一个目录前缀下时，给出这个前缀：它们可能整体搬到了别处，
+    人可以为它设置路径映射（设计稿 20 D-15）。映射过仍找不到的按映射前的路径算。"""
+    paths = [p["path"] for p in problems if p.get("status") == "missing" and p.get("path")]
+    if len(paths) < 2:
+        return None
+    try:
+        common = os.path.commonpath([str(Path(p).parent) for p in paths])
+    except ValueError:  # 不在同一个盘
+        return None
+    return common if Path(common).parent != Path(common) else None  # 只剩盘符根目录时不提示

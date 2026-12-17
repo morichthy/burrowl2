@@ -528,7 +528,8 @@ class ReadingService:
     def _files_view(self, state: dict) -> list[dict]:
         out = []
         for f in state["files"].values():
-            current = _fingerprint(Path(f["path"]))
+            mapped = self.ws.map_path(f["path"])  # 设计稿 20 D-14：换机器后按路径映射找文件
+            current = _fingerprint(mapped)
             base = f.get("confirmed_fp") or f.get("fp")
             if not current.get("exists"):
                 drift = "missing"
@@ -539,7 +540,8 @@ class ReadingService:
             out.append({"path": f["path"], "kind": f.get("kind"), "note": f.get("note"),
                         "active": f.get("active", True), "registered_at": f.get("registered_at"),
                         "snapshots": f.get("snapshots", []), "drift": drift if f.get("active", True) else None,
-                        "size": current.get("size"), "modified_at": current.get("mtime")})
+                        "size": current.get("size"), "modified_at": current.get("mtime"),
+                        **({"mapped_path": str(mapped)} if str(mapped) != str(Path(f["path"])) else {})})
         return sorted(out, key=lambda f: (not f["active"], FILE_KINDS.index(f["kind"])
                                           if f["kind"] in FILE_KINDS else 99, f["path"]))
 
@@ -556,7 +558,7 @@ class ReadingService:
             text = self.ws.blobs.get(snapshot).decode("utf-8", errors="replace")
             at = next(s["at"] for s in f["snapshots"] if s["sha256"] == snapshot)
             return {"available": True, "path": path, "text": text, "snapshot": snapshot, "snapshot_at": at}
-        p = Path(path)
+        p = self.ws.map_path(path)
         if p.suffix.lower() not in LIVE_SUFFIXES:
             return {"available": False, "path": path, "reason": "只读文本类文件（" + " ".join(LIVE_SUFFIXES) + "）"}
         try:

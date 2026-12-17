@@ -11,6 +11,7 @@
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -177,6 +178,30 @@ def unregister_workspace(key: str) -> dict:
     state["names"].pop(root, None)
     _save_registry(state)
     return state
+
+
+def mcp_config(root: Path | None = None, name: str | None = None) -> dict:
+    """标准的 MCP stdio 服务配置。root 给出时固定连这个目录（登记名默认 burrowl-<名称>），否则跟着默认目录。"""
+    args = ["-m", "burrowl.interfaces.cli", "mcp"]
+    key = name or "burrowl"
+    if root is not None:
+        root = Path(root).resolve()
+        args += ["--data", str(root)]
+        key = name or f"burrowl-{name_of(root) or root.name}"
+    return {"mcpServers": {key: {"command": sys.executable, "args": args,
+                                 "env": {"PYTHONUTF8": "1", "PYTHONNOUSERSITE": "1"}}}}
+
+
+def switch_workspace(old: Path, new: Path, name: str | None = None) -> dict:
+    """切换到复制出的新目录（设计稿 20 D-06）：登记新目录、设为默认、把旧目录从登记表移除（不删数据）。"""
+    register_workspace(new, True, name)
+    state = registry()
+    resolved = str(Path(old).resolve())
+    if resolved in state["workspaces"] and resolved != state["default"]:
+        state["workspaces"].remove(resolved)
+        state["names"].pop(resolved, None)
+        _save_registry(state)
+    return registry()
 
 
 # ---------- Skill 安装与升级 ----------

@@ -44,8 +44,15 @@
 | [`context.get`](#contextget) | context_get | 写入 | 拉取当前会话的工作集；since_version 给了只返回改动的项与删除的 key。 |
 | [`context.update`](#contextupdate) | context_update | 写入 | 改工作集（设计稿 18）：工作集只写现在是什么——目标、约束、决定、经验教训、认知，每项只保留最新状态； 错误有复用价值时提炼成 lesson。工作集会在压缩后被重新加载，保持简洁（有预算，超出时提示）。 |
 | [`coverage.view`](#coverageview) | coverage_view | 读取 | 覆盖图：原件段落分五档（被引用 / 读过未引 / 命中未读 / 相关未读 / 冷区）。框架内容，不能作为依据； 没读过不等于有用。 |
-| [`data.export`](#dataexport) | — | 维护（工作台/命令行） | 导出为 JSONL + blobs + Markdown 页面（用于备份和大版本迁移）。 |
-| [`data.import`](#dataimport) | — | 维护（工作台/命令行） | 从导出目录导入到空的工作区。 |
+| [`data.blob_audit`](#datablob_audit) | — | 维护（工作台/命令行） | 文件完整性：账本引用、却不在 blobs/ 里的文件。瘦副本里跳过的单独计数，不算丢失。 |
+| [`data.copy`](#datacopy) | — | 仅人（工作台/命令行） | 把当前数据目录复制到另一个目录（设计稿 20）：运行中也一致，有进度，中断后再执行一次接着做； 可以跳过大文件做瘦副本，之后不带跳过条件再复制一次就补齐。用于换盘、换机器、留一份可直接打开的备份。 |
+| [`data.copy_plan`](#datacopy_plan) | — | 维护（工作台/命令行） | 复制前估算：数据库、文件、恢复包各多大，会跳过多少（不复制任何东西）。 |
+| [`data.export`](#dataexport) | — | 维护（工作台/命令行） | 导出为 JSONL + blobs + 设置（不含密钥）+ 撤销恢复包 + Markdown 页面（用于大版本升级、交给别人）。 没导出完的目录可以再导出一次接着做。 |
+| [`data.import`](#dataimport) | — | 维护（工作台/命令行） | 从导出目录导入到空的工作区；带上导出里的设置（密钥要重新填写）与撤销恢复包。 |
+| [`data.path_map_preview`](#datapath_map_preview) | — | 维护（工作台/命令行） | 预览路径映射：外部原件按映射后的位置，找得到几份、内容与登记时一致几份。不保存。 |
+| [`data.path_map_set`](#datapath_map_set) | — | 仅人（工作台/命令行） | 保存路径映射（设计稿 20 D-14）：读外部原件、上下文文件时把旧前缀换成新前缀；账本里的路径不改。空列表即撤掉。 |
+| [`data.transfer_cancel`](#datatransfer_cancel) | — | 维护（工作台/命令行） | 停止正在进行的复制、导出或导入。已复制的保留，再执行一次接着做。 |
+| [`data.transfer_status`](#datatransfer_status) | — | 维护（工作台/命令行） | 本工作台进程里最近一次复制、导出或导入的进度（阶段、字节、文件数、速度、结果）。 |
 | [`decision.dismiss`](#decisiondismiss) | — | 仅人（工作台/命令行） | 关闭一条待决策项，不做处理。 |
 | [`decision.list`](#decisionlist) | decision_list | 读取 | 待决策列表（按影响范围排序）：术语连接、待复核、需重新综合、操作前未检查约束、传播超限。 影响范围为 0 的是低影响项（工作台默认折叠，设计稿 04 D-07）。 |
 | [`digest.list`](#digestlist) | digest_list | 读取 | 待消化的外部材料：外部原件的当前版本，还没有消化记录、也没有被人跳过（由系统算出，不调用大模型）。 |
@@ -141,6 +148,7 @@
 | [`workspace.list`](#workspacelist) | workspace_list | 读取 | 已登记的数据目录（名称、路径、是否默认），以及本次调用连接的是哪一个。 |
 | [`workspace.remove`](#workspaceremove) | — | 仅人（工作台/命令行） | 从登记表移除一个数据目录（不删除目录里的任何数据，之后可以重新登记）。默认目录不能移除。 |
 | [`workspace.set_default`](#workspaceset_default) | — | 仅人（工作台/命令行） | 设为默认数据目录：工作台不带 ?db= 时打开它，不带 --data 的 MCP 与命令行也连接它。 |
+| [`workspace.switch`](#workspaceswitch) | — | 仅人（工作台/命令行） | 切换到复制出的新数据目录（设计稿 20 D-06）：登记它、设为默认，把当前目录从登记表移除（数据不删）。 返回新目录的 MCP 配置：用 --data 固定连旧目录登记过的 AI 客户端，要按它重新登记。 |
 
 ## activity.recent
 
@@ -528,21 +536,79 @@ reading_resume 之后提交核对结果（没有冲突也提交）：冲突进�
 |---|---|---|---|---|
 | `artifact_id` | string（可空） |  | `None` | 省略时按原件、对象汇总；给出时列出这份原件每一段 |
 
+## data.blob_audit
+
+文件完整性：账本引用、却不在 blobs/ 里的文件。瘦副本里跳过的单独计数，不算丢失。
+
+无参数。
+
+## data.copy
+
+把当前数据目录复制到另一个目录（设计稿 20）：运行中也一致，有进度，中断后再执行一次接着做； 可以跳过大文件做瘦副本，之后不带跳过条件再复制一次就补齐。用于换盘、换机器、留一份可直接打开的备份。
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `target` | string | 是 |  | 目标目录的绝对路径：空目录、不存在的目录，或上次没复制完、瘦副本的目录 |
+| `skip_over_mb` | number（可空） |  | `None` | 跳过超过这么多 MB 的文件，记进 missing-blobs.json（瘦副本）；省略时全部带上 |
+| `include_index` | boolean |  | `True` | 是否复制索引；不复制时副本第一次打开会重建索引 |
+| `verify` | string |  | `'all'` | 复制后核对文件内容：all 全部 / sample 抽查 / none 不核对 |
+| `background` | boolean |  | `True` | 在后台执行（工作台用），进度用 data.transfer_status 查看 |
+
+## data.copy_plan
+
+复制前估算：数据库、文件、恢复包各多大，会跳过多少（不复制任何东西）。
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `skip_over_mb` | number（可空） |  | `None` | 跳过超过这么多 MB 的文件，记进 missing-blobs.json（瘦副本）；省略时全部带上 |
+| `include_index` | boolean |  | `True` |  |
+
 ## data.export
 
-导出为 JSONL + blobs + Markdown 页面（用于备份和大版本迁移）。
+导出为 JSONL + blobs + 设置（不含密钥）+ 撤销恢复包 + Markdown 页面（用于大版本升级、交给别人）。 没导出完的目录可以再导出一次接着做。
 
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
 | `target` | string | 是 |  |  |
+| `skip_over_mb` | number（可空） |  | `None` | 跳过超过这么多 MB 的文件，记进 missing-blobs.json（瘦副本）；省略时全部带上 |
+| `background` | boolean |  | `False` | 在后台执行，进度用 data.transfer_status 查看 |
 
 ## data.import
 
-从导出目录导入到空的工作区。
+从导出目录导入到空的工作区；带上导出里的设置（密钥要重新填写）与撤销恢复包。
 
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
 | `source` | string | 是 |  |  |
+| `background` | boolean |  | `False` | 在后台执行，索引在后台重建 |
+
+## data.path_map_preview
+
+预览路径映射：外部原件按映射后的位置，找得到几份、内容与登记时一致几份。不保存。
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `rules` | object[] | 是 |  | 映射规则 [{from: 旧路径前缀, to: 新路径前缀}]，都写绝对路径 |
+
+## data.path_map_set
+
+保存路径映射（设计稿 20 D-14）：读外部原件、上下文文件时把旧前缀换成新前缀；账本里的路径不改。空列表即撤掉。
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `rules` | object[] | 是 |  | 映射规则 [{from: 旧路径前缀, to: 新路径前缀}]，都写绝对路径 |
+
+## data.transfer_cancel
+
+停止正在进行的复制、导出或导入。已复制的保留，再执行一次接着做。
+
+无参数。
+
+## data.transfer_status
+
+本工作台进程里最近一次复制、导出或导入的进度（阶段、字节、文件数、速度、结果）。
+
+无参数。
 
 ## decision.dismiss
 
@@ -1475,3 +1541,12 @@ AI 复核：对照原件层、判断层核对一个条目。结果另记一档�
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
 | `name` | string | 是 |  | 数据目录名称或路径 |
+
+## workspace.switch
+
+切换到复制出的新数据目录（设计稿 20 D-06）：登记它、设为默认，把当前目录从登记表移除（数据不删）。 返回新目录的 MCP 配置：用 --data 固定连旧目录登记过的 AI 客户端，要按它重新登记。
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `path` | string | 是 |  | 复制出的新数据目录的绝对路径 |
+| `name` | string（可空） |  | `None` | 新目录的名称；默认取目录名 |

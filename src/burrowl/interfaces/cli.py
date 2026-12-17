@@ -3,7 +3,7 @@
 数据目录：--data（兼容旧写法 --data-dir）→ 环境变量 BURROWL_DATA → 已登记的默认数据目录（burrowl init）。
 
     burrowl init <目录>                 建立数据目录并登记为默认
-    burrowl data list | default <名称> | add <目录> | remove <名称>   管理登记的数据目录
+    burrowl data list | default <名称> | add <目录> | remove <名称> | copy <目标>   管理、复制数据目录
     burrowl start | stop | restart | status | open   后台运行工作台 / 停止 / 重启 / 状态 / 打开浏览器
                                         整个安装只有一个工作台，管理所有登记的数据目录；
                                         start / open 带 --data 时顺带登记它，并打开到它
@@ -95,6 +95,32 @@ def data_add_cmd(path: Path, name: str | None = typer.Option(None, help="显示�
     ws.close()
     install.register_workspace(ws.root, make_default, name)
     _print(install.workspaces())
+
+
+@data_app.command("copy")
+def data_copy_cmd(target: Path, data: str | None = DATA,
+                  skip_over_mb: float | None = typer.Option(None, help="跳过超过这么多 MB 的文件（瘦副本）"),
+                  index: bool = typer.Option(True, help="是否复制索引；--no-index 时副本第一次打开会重建"),
+                  verify: str = typer.Option("all", help="核对文件内容：all / sample / none")):
+    """把数据目录复制到另一个目录（设计稿 20）：运行中也一致，中断后再执行一次接着做；进度打印在标准错误。"""
+    from ..store.filecopy import Progress  # noqa: PLC0415
+
+    ws = _workspace(data)
+
+    def show(state: dict) -> None:
+        mb = 1048576
+        done, total, speed = state["bytes_done"] / mb, (state["bytes_total"] or 1) / mb, state.get("speed", 0) / mb
+        sys.stderr.write(f"\r{state['phase']}  {done:.1f}/{total:.1f} MB  "
+                         f"{state['files_done']}/{state['files_total']} 个  {speed:.1f} MB/s   ")
+        sys.stderr.flush()
+
+    try:
+        report = _run(lambda: ws.transfer.copy(str(target), skip_over_mb=skip_over_mb, include_index=index,
+                                               verify=verify, progress=Progress("copy", str(target), show)))
+    finally:
+        sys.stderr.write("\n")
+        ws.close()
+    _print(report)
 
 
 @data_app.command("remove")
@@ -190,15 +216,7 @@ def mcp_config_cmd(data: str | None = DATA, name: str | None = typer.Option(None
     不带 --data：连接默认数据目录，在工作台改默认后跟着变。
     带 --data：固定连这个目录；要同时连多个目录就各登记一条，登记名各不相同（默认 burrowl-<名称>）。
     """
-    args = ["-m", "burrowl.interfaces.cli", "mcp"]
-    key = name or "burrowl"
-    if data:
-        root = data_dir(data).resolve()
-        args += ["--data", str(root)]
-        key = name or f"burrowl-{install.name_of(root) or root.name}"
-    _print({"mcpServers": {key: {
-        "command": sys.executable, "args": args,
-        "env": {"PYTHONUTF8": "1", "PYTHONNOUSERSITE": "1"}}}})
+    _print(install.mcp_config(data_dir(data) if data else None, name))
 
 
 @app.command("serve")

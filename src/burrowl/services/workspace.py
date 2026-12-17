@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .. import FORMAT_VERSION, __version__
 from ..core.errors import BurrowlError
+from ..core.paths import map_path
 from ..index.fts import Index
 from ..index.segment import SEGMENTER_VERSION
 from ..index.tokenize import TOKENIZER_VERSION
@@ -54,6 +55,7 @@ from .recognition import RecognitionReview
 from .relations import RelationService
 from .retrieval import RETRIEVAL_DEFAULTS, RetrievalService
 from .review import ReviewService
+from .transfer import TransferService
 from .undo import UndoService
 from .vectors import VectorService
 from .versions import VersionService
@@ -106,6 +108,9 @@ DEFAULT_CONFIG = {
     "inspection": dict(INSPECTION_DEFAULTS),
     # 消化外部材料（设计稿 09；设计稿 15 D-15 去掉了 max_claims，要点不设上限）
     "digest": dict(DIGEST_DEFAULTS),
+    # 路径映射（设计稿 20 D-14）：[{"from": 旧前缀, "to": 新前缀}]。读外部原件、上下文文件的原路径时套用，
+    # 不改账本里的路径；换机器、换盘符后由人在数据目录页设置（data.path_map_set）
+    "path_map": [],
 }
 
 
@@ -170,6 +175,7 @@ class Workspace:
         self.reading = ReadingService(self)
         self.digest = DigestService(self)
         self.portability = Portability(self)
+        self.transfer = TransferService(self)
         self.overview = OverviewService(self)
         self.source_check = SourceCheck(self)
         if get_meta(self.index_db, "index_version") != self.index_version():
@@ -324,6 +330,10 @@ class Workspace:
             job.update(state="failed", finished_at=_now(),
                        errors=[*job["errors"], f"{type(exc).__name__}: {exc}"][-20:])
 
+    def map_path(self, path: str | Path) -> Path:
+        """账本里记的外部路径 → 现在磁盘上的位置（设计稿 20 D-14）：按 path_map 的最长前缀替换；没有命中原样返回。"""
+        return map_path(path, self.config.get("path_map") or [])
+
     def get(self, entry_id: str) -> dict | None:
         """按引用取任意条目（账本或框架）。账本条目带 `@n` 时取那一版，否则取当前版。"""
         prefix = entry_id.split("@", 1)[0].split("#", 1)[0].split("_", 1)[0]
@@ -344,6 +354,8 @@ class Workspace:
 
     def close(self) -> None:
         self._closing.set()
+        self.transfer.cancel()  # 后台复制、导出、导入：停下，已复制的保留（设计稿 20 D-04）
+        self.transfer.wait(30)
         if self._rebuild_thread is not None:
             self._rebuild_thread.join(10)
         for conn in (self.ledger_db, self.framework_db, self.index_db):

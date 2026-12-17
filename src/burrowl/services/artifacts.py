@@ -195,7 +195,7 @@ class ArtifactService:
     def content(self, artifact: dict) -> bytes:
         if artifact["storage"] == "managed":
             return self.ws.blobs.get(artifact["sha256"])
-        path = Path(artifact["data"]["path"])
+        path = self.ws.map_path(artifact["data"]["path"])
         if not path.exists():
             raise BurrowlError("NOT_FOUND", "外部原件已不在原位置（依据已丢失）", {"uri": artifact["uri"]})
         data = path.read_bytes()
@@ -212,9 +212,12 @@ class ArtifactService:
         if artifact["storage"] == "managed":
             path = self.ws.blobs.path(artifact["sha256"])
             if not path.exists():
+                if (info := self.ws.blobs.not_in_copy().get(artifact["sha256"])) is not None:
+                    raise BurrowlError("NOT_IN_COPY", "这份原件的文件不在本副本中（复制数据目录时跳过了）",
+                                       {"artifact_id": artifact["id"], **info})
                 raise BurrowlError("NOT_FOUND", "受管原件的文件不在 blobs/ 里", {"artifact_id": artifact["id"]})
             return path
-        path = Path(artifact["data"]["path"])
+        path = self.ws.map_path(artifact["data"]["path"])
         if not path.exists():
             raise BurrowlError("NOT_FOUND", "外部原件已不在原位置（依据已丢失）", {"uri": artifact["uri"]})
         stat = path.stat()

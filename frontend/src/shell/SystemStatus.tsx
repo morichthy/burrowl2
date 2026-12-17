@@ -8,6 +8,7 @@ import { delegate, href } from "../router";
 import { aiReviewPrompt } from "../review";
 import { Action, Dot, ErrorBox, IdLink, Time, useLoad, usePoll } from "../ui";
 import { Icon } from "./icons";
+import { useTransfer } from "../pages/DataTransfer";
 import { copyText } from "./toast";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -51,6 +52,7 @@ export function StatusBar({ status, health, reloadHealth, runs }: { status: any;
   const busyIndex = health?.units?.rebuild?.state === "running" || health?.vectors?.state === "building";
   usePoll(reloadHealth, busyIndex ? 3000 : 60000);
 
+  const { job: transfer } = useTransfer();
   const idx = indexLight(health);
   const chk = checkLight(check, false);
   const extCounts = extractionCounts(extraction);
@@ -72,6 +74,12 @@ export function StatusBar({ status, health, reloadHealth, runs }: { status: any;
       <button type="button" className="sb-item hide-narrow" onClick={() => toggle("system")} title={idx.text}>
         <span className={`status-dot ${idx.tone}`} />{idx.short}
       </button>
+      {transfer?.state === "running" && (
+        <a href={href("databases")} className="sb-item" title={`${transfer.phase}：${transfer.target}`}>
+          <span className="status-dot accent pulse" />
+          {{ copy: "复制", export: "导出", import: "导入" }[transfer.kind as string] ?? "迁移"}数据目录 {Math.floor((100 * transfer.bytes_done) / (transfer.bytes_total || 1))}%
+        </a>
+      )}
       {check?.referenced_total ? (
         <button type="button" className="sb-item hide-narrow" onClick={() => toggle("system")} title={chk.text}>
           <span className={`status-dot ${chk.tone}`} />{chk.short}
@@ -291,6 +299,11 @@ function SystemPanel(p: {
             </div>
             {chk.problems.length > 0 && (
               <button type="button" className="link small-text" onClick={() => setShowProblems(!showProblems)}>{showProblems ? "收起" : "查看是哪些"}</button>
+            )}
+            {check?.moved_prefix && (
+              <div className="small-text">
+                丢失的都在 <code>{check.moved_prefix}</code> 下，可能整体搬到了别处：<a href={href("databases")}>设置路径映射</a>
+              </div>
             )}
             {showProblems && (
               <ul className="problem-list">

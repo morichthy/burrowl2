@@ -54,7 +54,7 @@
 | 阅读会话（长对话的上下文管理） | AI 的 `reading.open` / `reading.resume`、`context.update` / `context.files` / `context.check`、检索与读取；钩子 `burrowl hook` → 首页"阅读会话"卡片与会话页 | 一个 agent 任务会话一个会话号（MCP 重启后 AI 用 `reading_resume` 接回）；工作集只写当前最终状态，压缩后被重新加载，人可直接编辑，改动以 `notice` 告知 AI；上下文文件由 AI 登记、定期确认，工作台点开实时读或看快照；边界（压缩、恢复）后 AI 核对，冲突进人的待处理；"读了什么"读时算出，标出边界前读过的；说明文件里的固定文字兜底（`burrowl agent-setup`） | `services/reading.py`、`interfaces/agent_setup.py`、`interfaces/hooks.py`（设计稿 18，修订设计稿 13） |
 | 汇总 | 账本 + 框架 → 首页计数、近两周每日新增、索引覆盖、条目浏览、关系图 | 只读，不改变排序和地位规则 | `services/overview.py` |
 | 原件检查 | 外部原件 → 一致 / 已变化 / 已丢失 | 只读文件，结果存 `checks.json`，不写账本；变化由人登记为新版本；定时检查覆盖所有登记的数据目录 | `services/checks.py`、`interfaces/pool.py` |
-| 迁移 | 导出目录 → 新工作区 | 只导入到空工作区；2.1 不打开 2.0 的数据目录，也不再提供旧版导入（设计稿 10 D-03） | `services/portability.py` |
+| 迁移 | 导出目录 → 新工作区；数据目录 → 副本 | 只导入到空工作区，导出带设置（不含密钥）与撤销恢复包；复制数据目录用在线备份（框架 → 账本 → 索引，之后 blobs 增量），能续传、可做瘦副本，完成后核对；路径映射在读取时把旧前缀换成新前缀，不改账本（设计稿 20）。2.1 不打开 2.0 的数据目录，也不再提供旧版导入（设计稿 10 D-03） | `services/portability.py`、`services/transfer.py`、`store/filecopy.py` |
 
 ## 核心流程（伪代码）
 

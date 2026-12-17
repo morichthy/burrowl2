@@ -17,7 +17,6 @@ import re
 import threading
 from collections import OrderedDict
 from contextlib import contextmanager
-from pathlib import Path
 
 from ..core.actor import SYSTEM, Actor
 from ..core.errors import BurrowlError
@@ -279,6 +278,9 @@ class ExtractionService:
             "snapshot_supported": fmt in SNAPSHOT_FORMATS,
             "auto_supported": fmt in AUTO_FORMATS,
             "derived_texts": self.derived_texts(art),
+            # 瘦副本里跳过的受管文件（设计稿 20 D-07）：页面直接说明，不让人点开才看到错误
+            "not_in_copy": (self.ws.blobs.not_in_copy().get(art["sha256"])
+                            if art["storage"] == "managed" and not self.ws.blobs.has(art["sha256"]) else None),
         }
 
     def derived_texts(self, art: dict) -> dict:
@@ -327,7 +329,7 @@ class ExtractionService:
             if art.get("storage") == "managed":
                 return ("text", art["sha256"])
             try:
-                data = Path(art["data"]["path"]).read_bytes()
+                data = self.ws.map_path(art["data"]["path"]).read_bytes()
             except (OSError, KeyError, TypeError):
                 return None  # 文件不在：不缓存，读取时如实报错
             return ("text", art["sha256"]) if sha256_bytes(data) == art["sha256"] else None

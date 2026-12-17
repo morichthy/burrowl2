@@ -74,6 +74,27 @@ def workspace_set_default(ctx: Ctx, name: Annotated[str, Field(description="数�
     return workspace_list(ctx)
 
 
+@op("workspace.switch", effect="user")
+def workspace_switch(ctx: Ctx, path: Annotated[str, Field(description="复制出的新数据目录的绝对路径")],
+                     name: Annotated[str | None, Field(description="新目录的名称；默认取目录名")] = None) -> dict:
+    """切换到复制出的新数据目录（设计稿 20 D-06）：登记它、设为默认，把当前目录从登记表移除（数据不删）。
+    返回新目录的 MCP 配置：用 --data 固定连旧目录登记过的 AI 客户端，要按它重新登记。"""
+    from pathlib import Path  # noqa: PLC0415
+
+    from ..services.workspace import Workspace  # noqa: PLC0415
+    from . import install  # noqa: PLC0415
+    ctx.actor.require_human("切换数据目录")
+    root = Path(path).expanduser()
+    if not (root / "ledger.sqlite").exists():
+        raise BurrowlError("NOT_FOUND", "这个目录里没有 burrowl 数据", {"path": str(root)})
+    if (root / ".burrowl-copy-partial").exists():
+        raise BurrowlError("CONFLICT", "这个目录还没复制完（或核对没通过），请先完成复制", {"path": str(root)})
+    Workspace(root).close()
+    install.switch_workspace(ctx.ws.root, root, name)
+    return {**workspace_list(ctx), "mcp_config": install.mcp_config(root),
+            "mcp_config_default": install.mcp_config(None)}
+
+
 @op("workspace.remove", effect="user")
 def workspace_remove(ctx: Ctx, name: Annotated[str, Field(description="数据目录名称或路径")]) -> dict:
     """从登记表移除一个数据目录（不删除目录里的任何数据，之后可以重新登记）。默认目录不能移除。"""
@@ -995,16 +1016,82 @@ def index_embed(ctx: Ctx, limit: Annotated[int | None, Field(description="最多
     return ctx.ws.vectors.build(limit=limit)
 
 
+SkipOverMb = Annotated[float | None, Field(description="跳过超过这么多 MB 的文件，记进 missing-blobs.json（瘦副本）；省略时全部带上", gt=0)]
+
+
 @op("data.export", effect="admin")
-def data_export(ctx: Ctx, target: str) -> dict:
-    """导出为 JSONL + blobs + Markdown 页面（用于备份和大版本迁移）。"""
-    return ctx.ws.portability.export(target)
+def data_export(ctx: Ctx, target: str, skip_over_mb: SkipOverMb = None,
+                background: Annotated[bool, Field(description="在后台执行，进度用 data.transfer_status 查看")] = False) -> dict:
+    """导出为 JSONL + blobs + 设置（不含密钥）+ 撤销恢复包 + Markdown 页面（用于大版本升级、交给别人）。
+    没导出完的目录可以再导出一次接着做。"""
+    if background:
+        return ctx.ws.transfer.start_export(target, skip_over_mb=skip_over_mb)
+    return ctx.ws.portability.export(target, skip_over_mb=skip_over_mb)
 
 
 @op("data.import", effect="admin")
-def data_import(ctx: Ctx, source: str) -> dict:
-    """从导出目录导入到空的工作区。"""
+def data_import(ctx: Ctx, source: str,
+                background: Annotated[bool, Field(description="在后台执行，索引在后台重建")] = False) -> dict:
+    """从导出目录导入到空的工作区；带上导出里的设置（密钥要重新填写）与撤销恢复包。"""
+    if background:
+        return ctx.ws.transfer.start_import(source)
     return ctx.ws.portability.import_(source)
+
+
+@op("data.copy", effect="user")
+def data_copy(ctx: Ctx, target: Annotated[str, Field(description="目标目录的绝对路径：空目录、不存在的目录，或上次没复制完、瘦副本的目录")],
+              skip_over_mb: SkipOverMb = None,
+              include_index: Annotated[bool, Field(description="是否复制索引；不复制时副本第一次打开会重建索引")] = True,
+              verify: Annotated[Literal["all", "sample", "none"], Field(description="复制后核对文件内容：all 全部 / sample 抽查 / none 不核对")] = "all",
+              background: Annotated[bool, Field(description="在后台执行（工作台用），进度用 data.transfer_status 查看")] = True) -> dict:
+    """把当前数据目录复制到另一个目录（设计稿 20）：运行中也一致，有进度，中断后再执行一次接着做；
+    可以跳过大文件做瘦副本，之后不带跳过条件再复制一次就补齐。用于换盘、换机器、留一份可直接打开的备份。"""
+    ctx.actor.require_human("复制数据目录")
+    kw = {"skip_over_mb": skip_over_mb, "include_index": include_index, "verify": verify}
+    if background:
+        return ctx.ws.transfer.start_copy(target, **kw)
+    return ctx.ws.transfer.copy(target, **kw)
+
+
+@op("data.copy_plan", effect="admin")
+def data_copy_plan(ctx: Ctx, skip_over_mb: SkipOverMb = None, include_index: bool = True) -> dict:
+    """复制前估算：数据库、文件、恢复包各多大，会跳过多少（不复制任何东西）。"""
+    plan = ctx.ws.transfer.plan(skip_over_mb, include_index)
+    return {k: v for k, v in plan.items() if not k.startswith("_")}
+
+
+@op("data.transfer_status", effect="admin")
+def data_transfer_status(ctx: Ctx) -> dict:
+    """本工作台进程里最近一次复制、导出或导入的进度（阶段、字节、文件数、速度、结果）。"""
+    return {"job": ctx.ws.transfer.status()}
+
+
+@op("data.transfer_cancel", effect="admin")
+def data_transfer_cancel(ctx: Ctx) -> dict:
+    """停止正在进行的复制、导出或导入。已复制的保留，再执行一次接着做。"""
+    return {"job": ctx.ws.transfer.cancel()}
+
+
+@op("data.blob_audit", effect="admin")
+def data_blob_audit(ctx: Ctx) -> dict:
+    """文件完整性：账本引用、却不在 blobs/ 里的文件。瘦副本里跳过的单独计数，不算丢失。"""
+    return ctx.ws.transfer.blob_audit()
+
+
+PathMap = Annotated[list[dict], Field(description="映射规则 [{from: 旧路径前缀, to: 新路径前缀}]，都写绝对路径")]
+
+
+@op("data.path_map_preview", effect="admin")
+def data_path_map_preview(ctx: Ctx, rules: PathMap) -> dict:
+    """预览路径映射：外部原件按映射后的位置，找得到几份、内容与登记时一致几份。不保存。"""
+    return ctx.ws.transfer.path_map_preview(rules)
+
+
+@op("data.path_map_set", effect="user")
+def data_path_map_set(ctx: Ctx, rules: PathMap) -> dict:
+    """保存路径映射（设计稿 20 D-14）：读外部原件、上下文文件时把旧前缀换成新前缀；账本里的路径不改。空列表即撤掉。"""
+    ctx.actor.require_human("设置路径映射")
+    return ctx.ws.transfer.path_map_set(rules)
 
 
 # ---------- 工作台首页、条目浏览、关系图（只读汇总） ----------
@@ -1397,7 +1484,7 @@ def settings_get(ctx: Ctx) -> dict:
         numbers[key] = {"min": low, "max": high, "default": _setting_value(DEFAULT_CONFIG, key)}
     return {"values": values, "choices": SETTING_CHOICES, "text_settings": sorted(SETTING_TEXT), "numbers": numbers,
             "converters": extractors.converters(), "data_name": _name_of(ctx.ws.root),
-            "agent_cli_presets": AGENT_CLI_PRESETS}
+            "agent_cli_presets": AGENT_CLI_PRESETS, "path_map": list(cfg.get("path_map") or [])}
 
 
 @op("settings.set", effect="user")
