@@ -678,7 +678,8 @@ def test_artifact_file_endpoint(ws, human, ai, files, tmp_path):
 def test_mcp_artifact_view_returns_image(ws, ai, files):
     art = register(ws, ai, files("scan.pdf", image_pdf()))
     server = build_server(ws)
-    result = asyncio.run(server.call_tool("artifact_view", {"artifact_id": art["id"], "unit": "p1"}))
+    sid = ws.reading.open(Actor("ai:mcp", "ai", "ses_01JC0000000000000000000009"))["session_id"]
+    result = asyncio.run(server.call_tool("artifact_view", {"artifact_id": art["id"], "unit": "p1", "reading_session": sid}))
     blocks = result[0] if isinstance(result, tuple) else result
     blocks = getattr(blocks, "content", blocks)
     types = [getattr(b, "type", None) for b in blocks]

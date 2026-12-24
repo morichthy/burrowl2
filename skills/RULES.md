@@ -173,12 +173,24 @@
 
 | 时机 | 做什么 |
 |---|---|
-| 第一次用 burrowl | `reading_open`（写 `purpose`；钩子或运行环境告诉你 agent 会话号时填进 agent_session 参数；分叉出的会话填 `forked_from`）。把返回的会话号记进你的任务列表或进度文件 |
+| 第一次用 burrowl | `reading_open`（写 `purpose`；钩子或运行环境告诉你 agent 会话号时填进 agent_session 参数）。把返回的会话号记进你的任务列表或进度文件 |
+| 这个对话是分叉（fork / branch）出来的 | 上下文里的会话号属于**原对话**，不要接着用：先 `reading_open(forked_from=那个会话号)` 开自己的（复制原来的工作集），之后用新会话号。钩子提示或结果里有 `fork_note` 时照做。原会话写的判断你不能改写；原对话读过的原件，要引用时自己重读 |
+| 之后每次调用 | 都带 `reading_session=你的会话号`（见下面"会话归属"） |
 | 开始后 | `context_files` 登记你**实际在用**的上下文文件（规则、记忆、计划、进度、交接、对话记录，绝对路径），`confirm=true` 确认清单完整 |
-| 工作中 | 目标、约束、决定、经验教训、认知有变化时用 `context_update` 改成**当前最终状态** |
-| 上下文被压缩、会话恢复、MCP 重启之后 | 先 `reading_resume(session_id, reason)`；按返回的规程逐项对照工作集与当前上下文、对照文件清单（有变化的按需重读，清单不完整就补登记并确认）；`stale_reads` 里的原件要用于动手、决策或写判断时先重读；最后 `context_check` 提交（没有冲突也提交） |
+| 工作中 | 目标、约束、决定、经验教训、认知有变化时用 `context_update` 改成**当前最终状态**；改写、删除已有项时带 `base_version=你手上的版本`（上次 open / resume / `context_get` / `context_update` 返回的 version） |
+| 上下文被压缩、会话恢复、MCP 重启之后 | 先 `reading_resume(session_id, reason)`（知道 agent 会话号时也填 agent_session）；按返回的规程逐项对照工作集与当前上下文、对照文件清单（有变化的按需重读，清单不完整就补登记并确认）；`stale_reads` 里的原件要用于动手、决策或写判断时先重读；最后 `context_check` 提交（没有冲突也提交） |
+| 没有钩子提示你时 | 压缩、恢复、分叉都不会有人告诉你：发现前文只剩摘要、记不清会话号或用户说"接着上次"，就当作发生过，先 `reading_resume`；用户说这是分叉出来的对话，就按上面分叉那一行做 |
 | 阶段结束、交接前 | 更新工作集，`context_files(confirm=true)` |
-| 结果里出现 `notice` | 人在工作台改了工作集：用 `context_get(since_version=…)` 拉取改动，以工作集为准 |
+| 结果里出现 `notice` | 人在工作台改了工作集：用 `context_get(since_version=…)` 拉取改动，以工作集为准（知道 agent 会话号时也填 agent_session） |
+| 返回 `WORKING_SET_CHANGED` | 你要改的项已被人或用同一会话的另一个对话改过，这次**没有写入**：先拉取再决定。结果里有 `missed` 时已写入，它是你漏看的别处改动，一并纳入 |
+
+**会话归属**
+
+- 几个任务可能共用一个 MCP 连接，burrowl 看不出一次调用来自哪个任务，只认你带的 `reading_session`。它是必填的，只有一个任务时也一样。
+- 返回 `SESSION_REQUIRED`：这次调用**没有执行**。带上自己的会话号重新调用；你的任务还没有阅读会话就先 `reading_open`；忘了会话号用 `reading_list` 按目的找，不要猜。
+- 只用自己任务的会话号；`context_update` 返回的 `purpose` 不是你的任务时，说明填错了，停下来核对。会话号记在进度文件里时连同目的一起写，多个任务共用一份进度文件时才不会取错。替同一任务干活的子 agent 用同一个号；独立的任务自己 `reading_open`。
+- 用命令行（`burrowl call`）以 AI 身份调用时，同样每次加 `--reading-session 你的会话号`。
+- 只能改写自己会话写的判断；之前会话写的，先 `reading_resume` 接回那个会话。
 
 **工作集的写法**
 

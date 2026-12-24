@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 状态 | 已实现（2.5.0，2026-12-07，用户确认方案后实施）；真实 agent 长对话里按规程运行（AC-09）未做 |
+| 状态 | 已实现（2.5.0，2026-12-07，用户确认方案后实施）；D-27 至 D-36 在 2.7.0 实现；真实 agent 长对话里按规程运行（AC-09）未做 |
 | 关系 | 修订[设计稿 13](13-reading-session-display.md)：D-02（笔记字段）、D-03（handoff 是唯一文件）、D-05（每 5 次检索提醒）、D-06（展示）；会话号的来源修订 `interfaces/runtime.py` 的"每个进程新开一个"。不改变三列模型：全部内容仍是过程事件，不能作为依据（I11） |
 | 适用范围 | `services/reading.py`、`interfaces/runtime.py`、`interfaces/ops.py`、`interfaces/mcp.py`、`interfaces/cli.py`（`hook`、`agent-setup`）、`interfaces/agent_setup.py`；前端 `pages/Reading.tsx`、Home；Skill RULES 第 8 节、burrowl-read、burrowl-work |
 | 维护方式 | 决定有变化时先改 §2；稳定说明在 CORE / ARCHITECTURE / GLOSSARY，DEVELOPMENT_HISTORY 补记 |
@@ -31,6 +31,16 @@
 | D-02 | 会话号的来源依次是：环境变量 `BURROWL_SESSION`（burrowl 启动的 agent）→ 本进程 attach 过的会话 → 进程启动时新开的号。attach 由 `reading_open`（新任务）与 `reading_resume`（接回已有会话）完成，之后这个 MCP 进程的所有调用都记在该会话号下 |
 | D-03 | attach 的限制：目标会话必须存在、有 AI 活动，且**同一 AI 身份**（`actor_id` 相同）；每次 attach 记一条 `reading.attach` 事件（含来源进程号）。attach 之前进程号下已有的少量记录，读取时并入目标会话（不改旧行） |
 | D-04 | fork：`reading_open(forked_from=原会话号)` 新开会话，记下来源，并把来源会话当时的工作集复制为新会话的第一版；页面显示"分叉自"。clear 或新任务：`reading_open` 新开会话 |
+| D-27 | **修订 D-02（2026-12-24）：归属按每次调用决定，burrowl 不保存"当前会话"**。有的客户端让几个并发任务共用一个 MCP 进程，按进程归属会让任务互相写进对方的会话。除 `reading_open`、`reading_resume` 外，MCP 层给每个工具加参数 `reading_session`（不进操作注册表），在 schema 里就是必填；核对同 D-03，只对这一次生效。没带就返回 `SESSION_REQUIRED`、不执行，只有一个任务时也一样，所以还没打开会话的任务不会记到别人名下。例外：`reading_list`、`system_status` 等不依赖归属的操作，带了 `session_id` 的 `reading_get`、`session_events`；`BURROWL_SESSION` 固定会话号的进程可以不带。进程编号启动后不变，只用来标记哪些会话用过同一个进程。旧版接回前的零散记录读时仍并入；打开过或接回过的会话永远不并进别的会话 |
+| D-28 | 工作台会话页显示：对应的 agent 会话号（可多个，`reading_resume` 也接受 `agent_session`）；用过同一 MCP 进程的其他阅读会话，旧版按进程归属的标"旧记录可能混入"（只提示，不能事后分开）。同一 agent 会话号再次 `reading_open` 时返回 `existing_session` 提示，不自动合并 |
+| D-29 | AI 改写判断只看会话、不看作者：MCP 的 AI 身份默认都是 `ai:mcp`，按作者放行等于任何任务都能改 |
+| D-30 | **AI 没看到的人的改动不能丢**：AI 写工作集时，如果还有没拉取的人的改动，"已看到的版本"不前移，`notice` 一直带到 AI 拉取为止；AI 要改的正是人改过的项（或目的）时返回 `WORKING_SET_CHANGED`、不写入，先 `context_get` 再改。`context_update` 的结果带上目的，会话号填错时能看出来 |
+| D-31 | **命令行以 AI 身份调用时和 MCP 一样要指明会话**（修订设计稿 07 D-11）：`burrowl call … --reading-session ses_…`，或用 `BURROWL_SESSION` 固定；没指明返回 `SESSION_REQUIRED`、不执行，例外同 D-27。原来按父进程号与日期推定，同一终端里的几个任务会并成一个会话。人的命令行不变 |
+| D-32 | **两个对话用同一个阅读会话时不互相覆盖**：`context_update(base_version=手上的版本)`，之后有人或另一个对话改过同一项就返回 `WORKING_SET_CHANGED`；改的是别的项则写入，并在 `missed` 里带回漏看的改动。`context_get(agent_session=…)` 按对话记下谁已拉取，`prompt` 钩子按对话提示。`base_version` 不强制，不带时只防盖掉人的改动（D-30） |
+| D-33 | 先后按写入顺序判断，不只比时间戳：Windows 时钟约 15 毫秒一跳，时间戳会相同。同一时刻的事件按账本行的顺序排；边界事件记下当时最后一条读取（`last_read`），用来分清读取在边界前还是后。旧边界没有这个字段，仍只比时间 |
+| D-34 | **agent 里分叉（fork / branch）出的对话要另开阅读会话**：分叉后对话号是新的，上下文却是复制来的，AI 会接着用原对话的会话号。`session-start` 钩子收到 `source=fork`，或从对话记录看出是分叉（Claude Code：文件开头复制来的行带原对话号）时，要求 AI 调用 `reading_open(forked_from=原会话, agent_session=新对话号)`；会话开始时记录还没写出来，就在第一次 `prompt` 补提醒一次（记 `reading.fork_hint`）。AI 带着新对话号去接回原会话时，结果里带 `fork_note`。只提示，不拦也不自动开。原来的分叉分支要求"新对话号已对应阅读会话"，实际不会触发 |
+| D-35 | **工作台显示绑定的 AI 对话标题**：列表显示最近接上的一个，会话页显示全部，并列出从它分叉出的会话。标题每次读取时从 agent 本机文件取（Claude Code 的对话记录、Codex 的 `session_index.jsonl`），改名后跟着变，不存进账本；其他 agent 由 AI 用 `agent_title` 报。是 D-13"对话记录不解析"的例外：只取标题与分叉来源。标题只给工作台，不给 AI |
+| D-36 | **不绑定某一家 agent**（修订 D-11、D-23）：按 MCP 握手时客户端报的名字判断是谁在调用，`reading_open` 只写调用者自己的说明文件；不认得的不猜、不动别家的文件，结果里告诉 AI 用 `burrowl agent-setup --file <说明文件> --agent <客户端名>`（先征得用户同意）。写过的文件记在安装记录 `agent_files`，升级时刷新，用户删掉标记块就不写回。客户端名记进会话，工作台显示它。各家的专有知识（说明文件位置、标题、分叉来源）只放在 `services/agent_sessions.py`，是锦上添花，没有它们流程也要走得通。原来只看本机有没有 `~/.claude`、`~/.codex`，会替陌生客户端改 Claude 的文件，还对它说"写进你的说明文件" |
 | D-05 | 钩子能给出 agent 自己的会话号时，`reading_open(agent_session=…)` 记下它，钩子随后可以用它找到对应的会话号（§F）。没有钩子时由 AI 记住会话号（说明文件里的固定文字要求它写进任务列表或进度文件） |
 
 ### B 工作集：只写当前最终状态
@@ -83,6 +93,8 @@
 
 | 做法 | 放弃原因 |
 |---|---|
+| 只有一个会话时可以省略 `reading_session` | 第一个任务打开会话后，另一个还没打开会话的任务省略会话号，会记到第一个任务名下；进程分不出这两种情况 |
+| 用 MCP 传输层会话号或请求的 `_meta` 区分任务 | stdio 一个连接只有一个会话；`_meta` 里有没有任务标识由客户端决定，不通用 |
 | 进程会话 `ses_` 与阅读会话 `rs_` 两级 | 对人无意义；MCP 重启后 AI 改写不了自己写的判断 |
 | 按 agent 类型自动登记上下文文件（适配档案） | 同一 agent 的不同会话也可能用不同的文件；以 AI 登记 + 定期确认保证一致 |
 | 作废清单、"依口述作废"标记 | 用户要求工作集只写当前最终状态 |
@@ -110,12 +122,23 @@
 | AC-06 | `burrowl hook` 三个事件、`burrowl agent-setup` 的标记块写入与替换（测试用临时家目录） | `tests/test_context.py` |
 | AC-07 | 会话页三层、状态灯、待处理队列、工作集编辑、文件查看 | `frontend/src/pages/Reading.test.tsx` |
 | AC-08 | 文档与 Skill：RULES 第 8 节上下文规程、MCP instructions、安装指引里的钩子写法 | `tests/test_docs.py` |
+| AC-10 | 一个 MCP 进程里几个任务交替、并行调用互不混入；没指明会话时拒绝且什么都不写；AI 没拉取时不能盖掉人的改动；工作台显示共用进程的会话 | `tests/test_context.py`、`Reading.test.tsx`；真实多任务客户端未验证 |
+| AC-11 | 命令行 AI 必须指明会话；两个对话不互相覆盖、按对话提示；时间戳全相同时先后仍正确 | `tests/test_context.py`、`tests/test_interfaces.py` |
+| AC-12 | 分叉的对话被提示另开会话、复制工作集、互不影响；工作台显示绑定对话的标题与分叉出的会话 | `tests/test_context.py`、`Reading.test.tsx`；用本机真实对话记录试读过标题与分叉来源，真实分叉对话里 AI 是否照做未验证 |
+| AC-13 | 没有钩子、没有说明文件的陌生客户端，只凭工具返回的提示走通打开、写入、忘了会话号、接回、分叉；只写调用者自己的说明文件 | `tests/test_context.py`；用协议测试客户端跑过，没有在真实的第三方 agent 上验证 |
 | AC-09 | 真实 agent 在一次带压缩的长对话里按规程运行 | 未做 |
 
 ## 5. 已知差距
 
+- AI 填了别的任务的会话号时系统看不出（身份相同），只能靠返回的目的自己发现。
+- 两个对话同时用同一个阅读会话、又都没有钩子时，MCP 结果里的 `notice` 仍按阅读会话记：一个拉取后另一个收不到提示，要靠 `base_version` 在写入时发现（D-32）；AI 不带它就发现不了另一个对话的改动。
+- 不带 `--data` 的 MCP 跟随默认数据目录：任务进行中切换默认，之后的调用会得到 `NOT_FOUND`，不会写错地方；要让任务不受影响就用 `--data` 固定。
+- 会话号靠 AI 记在进度文件里时，两个任务共用一份进度文件可能取错会话号；有钩子的 agent 按对话号对应，不受影响。
+- 2.6.0 及以前已经混在一起的记录不能自动分开，只标出可能混入的会话。
+- 没有钩子的 agent 分叉后，AI 可能不知道自己是分叉出来的，会接着用原会话号，系统也认不出；只能靠说明文件里的要求，或由用户告诉它。分叉时复制的是 AI 开新会话那一刻原会话的工作集，不是分叉那一刻的。
+- 标题与分叉来源依赖 Claude Code、Codex 的本机文件格式（不是公开接口），格式变了就读不到，页面退回只显示对话号；工作台和 agent 不在同一台机器、同一用户下时也读不到。
 - 没有钩子时，压缩是否发生只能靠 AI 按说明文件调用 `reading_resume`；AI 不调用就没有边界记录。
 - 人改了工作集而 AI 一直不调用 burrowl 时，没有钩子的 agent 不会知道。
 - 未归属的零散会话（AI 没有 attach 就开始工作的进程）不自动合并，只在列表里显示。
-- `reading_open` 补写用户级说明文件只覆盖 Claude Code 与 Codex 的默认位置；其他 agent 需按安装指引手动加入同一段文字。
+- 自动写说明文件只覆盖 Claude Code 与 Codex；其他 agent 要运行一次 `agent-setup --file`（D-36）。客户端不报名字或报得不准时按不认得处理。
 - 压缩报告里的冲突来自 AI 自己的比对，属于自评；工作台标明来源。

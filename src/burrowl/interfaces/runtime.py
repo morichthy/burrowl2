@@ -4,14 +4,13 @@
 - MCP 入口一律是 AI；身份取 BURROWL_ACTOR_ID（agent 运行器会设置），否则为 ai:mcp；
 - 工作台（HTTP）是人；
 - 命令行默认是人；但 BURROWL_ACTOR_ID 以 ai: 开头时（agent 在子进程里调用命令行）记为 AI。
-会话取 BURROWL_SESSION，否则每个进程新开一个；命令行以 AI 身份调用时按父进程与日期确定（设计稿 07 D-11）。
-MCP 进程里 AI 调用 reading_open / reading_resume 后，本进程之后的调用都记到那个会话号下（设计稿 18 D-02）：
-一个 agent 任务会话对应一个会话号，MCP 重启后由 AI 接回。身份（AI 还是人）不受影响。
+会话取 BURROWL_SESSION，否则由 AI 在每次调用里指明：MCP 用参数 reading_session，命令行用 --reading-session
+（设计稿 18 D-27、D-31，见 session_for）。本模块不保存"当前会话"：几个并发任务可能共用一个 MCP 进程或一个终端，
+进程不能代表任务。身份（AI 还是人）不受影响。
 """
-import hashlib
 import os
-from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
 
 from ..core.actor import Actor
 from ..core.errors import BurrowlError
@@ -32,7 +31,6 @@ def data_dir(explicit: str | None = None) -> Path:
 
 
 _PROCESS_SESSION = os.environ.get("BURROWL_SESSION") or new_id("ses")
-_attached: str | None = None
 
 
 def session_fixed() -> bool:
@@ -40,36 +38,50 @@ def session_fixed() -> bool:
     return bool(os.environ.get("BURROWL_SESSION"))
 
 
-def attach_session(session_id: str) -> None:
-    """本 MCP 进程之后的调用记到这个会话号下（设计稿 18 D-02）。"""
-    global _attached  # noqa: PLW0603 - 进程级状态：一个 MCP 进程服务一个 agent 任务会话
-    if not session_fixed():
-        _attached = session_id
+def process_session() -> str:
+    """本进程的编号，启动后不变：burrowl 启动的 agent 用它作会话号；其他 MCP 进程只用它标记"哪些会话用过同一个进程"。"""
+    return _PROCESS_SESSION
 
 
-def mcp_session() -> str:
-    return _attached or _PROCESS_SESSION
+SESSION_ARG = "reading_session"
+OWN_SESSION = ("reading.open", "reading.resume")  # 自己决定会话，不接受 reading_session
+# 不读写会话内容的操作可以不带会话号：让 AI 能查到自己的会话号、看系统状态
+SESSION_FREE = ("reading.list", "server.info", "system.status", "vocab.get", "workspace.list")
+SESSION_TARGET = ("reading.get", "session.events")  # 参数 session_id 已指明看哪个会话
 
 
-def parent_session(ppid: int | None = None, day: date | None = None) -> str:
-    """命令行以 AI 身份调用、又没有 BURROWL_SESSION 时的会话（设计稿 07 D-11）：由父进程号和日期确定，
-    同一个脚本或终端里连续的调用属于同一会话，而不是每次调用一个新会话。格式与 new_id 相同（ULID）。"""
-    ppid = os.getppid() if ppid is None else ppid
-    day = day or datetime.now(UTC).date()
-    ms = int(datetime(day.year, day.month, day.day, tzinfo=UTC).timestamp() * 1000)
-    value = (ms << 80) | int.from_bytes(hashlib.sha256(f"{ppid}:{day.isoformat()}".encode()).digest()[:10], "big")
-    alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-    chars = []
-    for _ in range(26):
-        chars.append(alphabet[value & 31])
-        value >>= 5
-    return "ses_" + "".join(reversed(chars))
+def session_for(ws, channel: str, name: str, value: Any, session_id: str | None = None) -> str:
+    """AI 的这次调用记到哪个阅读会话（设计稿 18 D-27、D-31）。value 是调用者指明的会话号，session_id 是操作自己的参数。
+    没指明就拒绝，不猜。"""
+    process = process_session()
+    how = "reading_session=" if channel == "mcp" else "--reading-session "
+    if value is not None:
+        if name in OWN_SESSION:
+            raise BurrowlError("INVALID_ARGUMENT", "reading.open / reading.resume 自己决定会话，不接受 reading_session",
+                               {SESSION_ARG: value})
+        if not isinstance(value, str) or not value.strip():
+            raise BurrowlError("INVALID_ARGUMENT", "reading_session 要填会话号（ses_…）", {SESSION_ARG: value})
+        value = value.strip()
+        if session_fixed():
+            if value != process:
+                raise BurrowlError("INVALID_ARGUMENT", "本进程的会话号由 BURROWL_SESSION 固定，不能用别的会话",
+                                   {SESSION_ARG: value})
+            return value
+        with ws.lock:
+            return ws.reading.bind(actor_for(channel), value)
+    if (session_fixed() or name == "reading.open" or name in SESSION_FREE
+            or (name in (*SESSION_TARGET, "reading.resume") and session_id)):
+        return process
+    raise BurrowlError("SESSION_REQUIRED", f"没有指明阅读会话，没有执行：请带上 {how}你自己的会话号"
+                       "（reading_open / reading_resume 返回的 ses_…）重新调用；reading_resume 用 session_id。"
+                       "你的任务还没有阅读会话就先调用 reading_open；忘了会话号用 reading_list 按目的找，不要猜")
 
 
-def actor_for(channel: str, human_id: str = "human:cli") -> Actor:
+def actor_for(channel: str, human_id: str = "human:cli", session_id: str | None = None) -> Actor:
+    """session_id：AI 的这次调用已确定的会话号（session_for）。"""
     env_id = os.environ.get("BURROWL_ACTOR_ID")
     if channel == "mcp":
-        return Actor(env_id or "ai:mcp", "ai", mcp_session())
+        return Actor(env_id or "ai:mcp", "ai", session_id or _PROCESS_SESSION)
     if channel == "cli" and env_id and env_id.startswith("ai:"):
-        return Actor(env_id, "ai", os.environ.get("BURROWL_SESSION") or parent_session())
+        return Actor(env_id, "ai", session_id or _PROCESS_SESSION)
     return Actor(human_id, "human", _PROCESS_SESSION)

@@ -213,12 +213,12 @@ def _record_path() -> Path:
     return install_root() / "burrowl-install.json"
 
 
-def _load_record() -> dict:
+def load_record() -> dict:
     path = _record_path()
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"skill_dirs": {}, "skill_files": {}}
 
 
-def _save_record(record: dict) -> None:
+def save_record(record: dict) -> None:
     path = _record_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -226,7 +226,7 @@ def _save_record(record: dict) -> None:
 
 def install_skills(target: Path) -> dict:
     """把 Skill 装到 target。只替换或删除仍与安装记录一致（用户没改过）的文件，旧版装的文件同样适用。"""
-    record = _load_record()
+    record = load_record()
     target = target.expanduser().resolve()
     source = skills_source()
     written, kept, removed = [], [], []
@@ -260,10 +260,10 @@ def install_skills(target: Path) -> dict:
             else:
                 kept.append(key)
     record["skill_dirs"][str(target)] = {"dev": False}
-    _save_record(record)
+    save_record(record)
     return {"target": str(target), "written": written, "kept_modified": kept, "removed_old": removed}
 
 
 def upgrade_skills() -> list[dict]:
     """刷新安装记录中登记过的全部 Skill 目录（安装脚本切换版本后调用）。"""
-    return [install_skills(Path(d)) for d in list(_load_record()["skill_dirs"]) if Path(d).exists()]
+    return [install_skills(Path(d)) for d in list(load_record()["skill_dirs"]) if Path(d).exists()]

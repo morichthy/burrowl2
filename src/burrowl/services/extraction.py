@@ -515,7 +515,7 @@ class ExtractionService:
         if method == "manual":
             actor.require_human("提交人工转写（AI 识别请用 method=ai）")
         if method == "ai" and not model:
-            raise BurrowlError("INVALID_ARGUMENT", "AI 识别请在 model 里写明模型（如 claude-opus-5-5）")
+            raise BurrowlError("INVALID_ARGUMENT", "AI 识别请在 model 里写明你实际使用的模型名与版本")
         art = self.ws.artifacts._artifact(artifact_id)
         fmt = self.format(art)
         if fmt == "text":
@@ -556,7 +556,7 @@ class ExtractionService:
         if method == "manual":
             actor.require_human("人工填写公式（AI 识别请用 method=ai）")
         if method == "ai" and not model:
-            raise BurrowlError("INVALID_ARGUMENT", "AI 识别请在 model 里写明模型（如 claude-opus-5-5）")
+            raise BurrowlError("INVALID_ARGUMENT", "AI 识别请在 model 里写明你实际使用的模型名与版本")
         if not blocks:
             raise BurrowlError("INVALID_ARGUMENT", "blocks 不能为空")
         art = self.ws.artifacts._artifact(artifact_id)

@@ -22,7 +22,7 @@ const FILE_KIND: Record<string, string> = {
 const REASON: Record<string, string> = { compact: "压缩", resume: "恢复", restart: "MCP 重启", unknown: "接回", auto: "压缩", manual: "手动压缩" };
 
 export function openPrompt(sessionId: string): string {
-  return `请接回 burrowl 的阅读会话 ${sessionId}：调用 reading_resume(session_id="${sessionId}")，按返回的规程核对工作集与文件清单，再用 context_check 提交。`;
+  return `请接回 burrowl 的阅读会话 ${sessionId}：调用 reading_resume(session_id="${sessionId}")，按返回的规程核对工作集与文件清单，再用 context_check 提交；之后每次调用 burrowl 都带 reading_session="${sessionId}"。`;
 }
 
 // 三个状态灯：都正常就不用往下看
@@ -36,11 +36,23 @@ export function StatusLights({ status }: { status: any }) {
         {files ? "文件清单已确认" : status.drift ? `文件清单有 ${status.drift} 处变化` : "文件清单未确认"}
       </Tag>
       {checked === null ? (
-        <Tag title="还没有发生过压缩或恢复">无压缩</Tag>
+        <Tag title="没有收到压缩或恢复的记录。没装钩子的 agent 要靠 AI 自己报告，所以不代表没有压缩过">无压缩记录</Tag>
       ) : (
         <Tag tone={checked ? "good" : "warn"} title="最近一次压缩、恢复之后 AI 是否提交了核对">{checked ? "压缩后已核对" : "压缩后未核对"}</Tag>
       )}
       <Tag tone={status.pending ? "bad" : "good"}>{status.pending ? `待处理 ${status.pending}` : "无待处理"}</Tag>
+    </span>
+  );
+}
+
+// 绑定的 AI 对话标题（设计稿 18 D-35）：列表里显示最近接上的一个，悬停看全部
+function ChatTitle({ chats }: { chats?: { id: string | null; title: string | null }[] }) {
+  const named = (chats ?? []).filter((c) => c.title);
+  if (named.length === 0) return null;
+  const last = named[named.length - 1];
+  return (
+    <span className="reading-meta small-text muted" title={named.map((c) => c.title).join("\n")}>
+      AI 对话：{last.title}{named.length > 1 ? ` 等 ${named.length} 个` : ""}
     </span>
   );
 }
@@ -59,8 +71,9 @@ export function ReadingCard({ limit = 5, large = false }: { limit?: number; larg
             <li key={s.session_id}>
               <a href={href("reading", s.session_id)}>
                 <span className="reading-purpose">{s.purpose || <span className="muted">（AI 还没写目的）</span>}</span>
+                <ChatTitle chats={s.agent_chats} />
                 <span className="reading-meta small-text muted">
-                  {large && s.actor ? `${s.actor} · ` : ""}工作集 {s.items} 项 · 读原件 {s.artifacts_read} · 检索 {s.searches}
+                  {large && s.actor ? `${s.agent || s.actor} · ` : ""}工作集 {s.items} 项 · 读原件 {s.artifacts_read} · 检索 {s.searches}
                   {s.boundaries ? ` · 压缩 / 恢复 ${s.boundaries} 次` : ""}
                   {s.status?.pending ? <> · <span className="bad-text">待处理 {s.status.pending}</span></> : null}
                 </span>
@@ -92,8 +105,9 @@ function ReadingList() {
             <li key={s.session_id}>
               <a href={href("reading", s.session_id)}>
                 <span className="reading-purpose">{s.purpose || <span className="muted">（AI 还没写目的）</span>}</span>
+                <ChatTitle chats={s.agent_chats} />
                 <span className="reading-meta small-text muted">
-                  {s.actor} · 工作集 {s.items} 项 · 文件 {s.files} · 读原件 {s.artifacts_read} · 检索 {s.searches}
+                  {s.agent || s.actor} · 工作集 {s.items} 项 · 文件 {s.files} · 读原件 {s.artifacts_read} · 检索 {s.searches}
                 </span>
                 <StatusLights status={s.status} />
                 <Time value={s.last_at} />
@@ -129,6 +143,7 @@ function ReadingDetail({ sessionId }: { sessionId: string }) {
           </span>
           <button type="button" className="small" onClick={() => void copyText(openPrompt(sid), "已复制给 AI 的提示")}>复制"接回会话"提示</button>
         </p>
+        <SessionLinks view={view} />
       </Panel>
 
       {view.pending.length > 0 && <PendingPanel sessionId={sid} items={view.pending} onChange={reload} />}
@@ -141,6 +156,41 @@ function ReadingDetail({ sessionId }: { sessionId: string }) {
       <FilesPanel sessionId={sid} files={view.files} legacy={view.legacy_handoff} />
       <UsagePanel view={view} />
       <HistoryPanel history={view.history} />
+    </div>
+  );
+}
+
+// 这个阅读会话对应哪些 agent 会话、和哪些阅读会话用过同一个 MCP 进程（设计稿 18 D-28）
+function SessionLinks({ view }: { view: any }) {
+  const chats: any[] = view.agent_chats ?? [];
+  const forks: any[] = view.forks ?? [];
+  const shared: any[] = view.shared_process ?? [];
+  if (chats.length === 0 && forks.length === 0 && shared.length === 0) return null;
+  return (
+    <div className="muted small-text">
+      {chats.length > 0 && (
+        <div title="AI 打开或接回这个阅读会话时报告的 agent 会话号；多个表示恢复后换了号，或有几个 agent 会话接到了同一个阅读会话">
+          AI 对话：{chats.map((c, i) => (
+            <span key={c.id ?? "untitled"}>{i > 0 && "、"}{c.title && <strong>{c.title}</strong>} {c.id && <code title={c.id}>{shortId(c.id)}</code>}</span>
+          ))}
+        </div>
+      )}
+      {forks.length > 0 && (
+        <div>分叉出：{forks.map((f, i) => <span key={f.session_id}>{i > 0 && "、"}<a href={href("reading", f.session_id)}>{f.purpose || shortId(f.session_id)}</a></span>)}</div>
+      )}
+      {shared.length > 0 && (
+        <details>
+          <summary>
+            同一个 MCP 进程里还有 {shared.length} 个阅读会话
+            {shared.some((s) => s.may_mix) && <> <Tag tone="warn" title="旧版按进程决定记录归属：这些会话如果同时进行过，读取记录和工作集可能互相混入，系统无法事后分开">旧记录可能混入</Tag></>}
+          </summary>
+          <ul className="reading-items">
+            {shared.map((s) => (
+              <li key={s.session_id}><a href={href("reading", s.session_id)}>{s.purpose || shortId(s.session_id)}</a></li>
+            ))}
+          </ul>
+        </details>
+      )}
     </div>
   );
 }
@@ -269,7 +319,7 @@ function ReportsPanel({ reports, stale }: { reports: any[]; stale: any[] }) {
   return (
     <details className="panel reading-more">
       <summary>压缩报告（{reports.length}）{stale.length > 0 ? ` · 边界前读过、之后没重读的原件 ${stale.length} 份` : ""}</summary>
-      {reports.length === 0 && <p className="muted small-text">还没有发生过压缩、恢复或 MCP 重启。</p>}
+      {reports.length === 0 && <p className="muted small-text">没有压缩、恢复或 MCP 重启的记录（没装钩子时要靠 AI 自己报告）。</p>}
       <ol className="reading-items reports">
         {[...reports].reverse().map((r) => (
           <li key={r.id}>

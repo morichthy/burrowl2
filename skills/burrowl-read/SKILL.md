@@ -7,7 +7,7 @@ description: 需要查找已有原件、判断、经验或约束，并完整阅�
 
 先读同目录上一级的 RULES.md（公共规则）。
 
-> 第一次用 burrowl 时打开阅读会话（`reading_open`），压缩或恢复后先 `reading_resume`，工作集只写当前最终状态；见 [RULES](../RULES.md) 第 8 节的上下文规程。
+> 第一次用 burrowl 时打开阅读会话（`reading_open`），之后每次调用都带 `reading_session=会话号`，压缩或恢复后先 `reading_resume`，工作集只写当前最终状态；见 [RULES](../RULES.md) 第 8 节的上下文规程。
 
 ## 选择检索方式
 

@@ -2,6 +2,8 @@
 
 由 `tools/gen_reference.py` 从代码生成，不要手改。MCP 工具名把点换成下划线；effect 为「仅人」「维护」的操作不出现在 MCP 中。
 
+MCP 工具（除 `reading_open`、`reading_resume`）另有参数 `reading_session`：你的阅读会话号，必填；不带返回 `SESSION_REQUIRED`、不执行（设计稿 18 D-27）。`reading_list`、`server_info`、`system_status`、`vocab_get`、`workspace_list` 和带了 `session_id` 的 `reading_get`、`session_events` 可以不带。
+
 | 操作 | MCP 工具 | effect | 说明 |
 |---|---|---|---|
 | [`activity.recent`](#activityrecent) | activity_recent | 读取 | 最近的关键操作：登记原件、写判断（含更正撤回与复核）、事实记录、框架页新版本、agent 运行、撤销与恢复。 |
@@ -115,7 +117,7 @@
 | [`reading.get`](#readingget) | reading_get | 读取 | 一个阅读会话的全部内容：状态灯、工作集、待处理、文件清单、压缩报告、边界前读过的段落、读了什么、工作集历史。 |
 | [`reading.list`](#readinglist) | reading_list | 读取 | 最近的 AI 阅读会话：目的、工作集项数、状态灯（文件清单已确认、边界后已核对、待处理条数）、最后活跃时间。 |
 | [`reading.note`](#readingnote) | reading_note | 写入 | 旧版阅读会话笔记（设计稿 13），保留给旧客户端：已由 reading_open、context_update、context_files 代替，请改用它们。 |
-| [`reading.open`](#readingopen) | reading_open | 写入 | 打开阅读会话（设计稿 18）：一个 agent 任务会话对应一个阅读会话，第一次用 burrowl 时调用。返回会话号（请记进你的 任务列表或进度文件）、工作集、文件清单与常见的上下文文件位置；之后本连接的调用都记在这个会话下。 压缩、恢复或 MCP 重启后用 reading_resume 接回。 |
+| [`reading.open`](#readingopen) | reading_open | 写入 | 打开阅读会话（设计稿 18）：一个 agent 任务会话对应一个阅读会话，第一次用 burrowl 时调用。返回会话号（请记进你的 任务列表或进度文件）、工作集、文件清单与常见的上下文文件位置；之后每次调用都带 reading_session=这个会话号。 压缩、恢复或 MCP 重启后用 reading_resume 接回。 |
 | [`reading.resume`](#readingresume) | reading_resume | 写入 | 压缩、恢复或 MCP 重启之后接回阅读会话：记一条上下文边界，返回完整工作集（与你的记忆冲突时以它为准）、 文件清单及变化、边界前读过之后没再读的原件段落（stale_reads）与核对规程；核对后用 context_check 提交。 |
 | [`record.promote`](#recordpromote) | record_promote | 写入 | 把过程事件或原件片段升级为事实记录：对象、条件、方法、结果（逐字）、边界。条件不能补写，缺失的写进 gaps。 方法写到一个不知道目的的人能复现或核对：数据怎么产生、各组怎么设置、指标怎么定义，并用 cites 指向原文。 |
 | [`review.ai_submit`](#reviewai_submit) | review_ai_submit | 写入 | AI 复核：对照原件层、判断层核对一个条目。结果另记一档（AI 已复核），不等于人已复核；拿不准就交 unsure。 |
@@ -517,6 +519,7 @@ reading_resume 之后提交核对结果（没有冲突也提交）：冲突进�
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
 | `since_version` | integer（可空） |  | `None` | 只要这个版本之后的改动（人在工作台改了工作集时，提示里会给出） |
+| `agent_session` | string（可空） |  | `None` | agent 自己的会话号（钩子或运行环境告诉你时填）：按对话记下谁已拉取 |
 
 ## context.update
 
@@ -527,6 +530,7 @@ reading_resume 之后提交核对结果（没有冲突也提交）：冲突进�
 | `set` | object[]（可空） |  | `None` | 新增或改写的项 [{key?, kind, text, refs?, said?}]：带 key（如 C-3）改写那一项，不带是新增；kind 取 goal 目标 / constraint 约束 / decision 决定 / lesson 经验教训 / finding 认知；text ≤300 字，写当前最终状态（修正就改写，不写"原来…后来…"）；refs 填依据的条目 ID；said 填用户在对话里的原话（口述的约束或修改） |
 | `remove` | string[]（可空） |  | `None` | 删除的项（已完成的目标、不再适用的约束……），填 key |
 | `purpose` | string（可空） |  | `None` | 改写目的 |
+| `base_version` | integer（可空） |  | `None` | 你手上的工作集版本（上次 open / resume / context_get / context_update 返回的 version）；改写、删除已有项时请带上：之后有人或另一个对话改过同一项就拒绝，不会互相覆盖 |
 
 ## coverage.view
 
@@ -1230,14 +1234,15 @@ review.submit 的旧名称，参数与效果相同。
 
 ## reading.open
 
-打开阅读会话（设计稿 18）：一个 agent 任务会话对应一个阅读会话，第一次用 burrowl 时调用。返回会话号（请记进你的 任务列表或进度文件）、工作集、文件清单与常见的上下文文件位置；之后本连接的调用都记在这个会话下。 压缩、恢复或 MCP 重启后用 reading_resume 接回。
+打开阅读会话（设计稿 18）：一个 agent 任务会话对应一个阅读会话，第一次用 burrowl 时调用。返回会话号（请记进你的 任务列表或进度文件）、工作集、文件清单与常见的上下文文件位置；之后每次调用都带 reading_session=这个会话号。 压缩、恢复或 MCP 重启后用 reading_resume 接回。
 
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
 | `purpose` | string（可空） |  | `None` | 这次任务的目的：要做成什么、为什么用 burrowl |
-| `agent` | string（可空） |  | `None` | 你是哪个 agent（如 claude-code、codex） |
+| `agent` | string（可空） |  | `None` | 你是哪个 agent；不填时用 MCP 客户端报的名字 |
 | `agent_session` | string（可空） |  | `None` | agent 自己的会话号（钩子或运行环境告诉你时填，用于对应） |
 | `forked_from` | string（可空） |  | `None` | 从已有阅读会话分叉出来时填原会话号（ses_…）：复制它当时的工作集 |
+| `agent_title` | string（可空） |  | `None` | 这个对话在 agent 里的标题（知道时填，人在工作台用它认出这个对话） |
 
 ## reading.resume
 
@@ -1245,8 +1250,10 @@ review.submit 的旧名称，参数与效果相同。
 
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
-| `session_id` | string（可空） |  | `None` | 要接回的阅读会话号（ses_…）；省略时是当前会话 |
+| `session_id` | string（可空） |  | `None` | 要接回的阅读会话号（ses_…）；经 MCP 调用时必填 |
 | `reason` | string |  | `'unknown'` | compact 上下文被压缩 / resume 会话恢复 / restart MCP 重启 / unknown |
+| `agent_session` | string（可空） |  | `None` | agent 自己的会话号（钩子或运行环境告诉你时填，用于对应） |
+| `agent_title` | string（可空） |  | `None` | 这个对话在 agent 里的标题（知道时填，人在工作台用它认出这个对话） |
 
 ## record.promote
 
@@ -1275,7 +1282,7 @@ AI 复核：对照原件层、判断层核对一个条目。结果另记一档�
 | `item_id` | string | 是 |  | AI 生成、尚未由人处理的框架页 pg_… 或关联边 edg_…；设置允许时也可以是待复核或已有 AI 复核的判断 jdg_…；复核员复核巡检发现时写它的待决策编号 dec_… |
 | `verdict` | string | 是 |  | confirm 确认 / reject 有问题 / unsure 拿不准 |
 | `reason` | string | 是 |  |  |
-| `model` | string | 是 |  | 你的模型名，如 claude-opus-5-5 |
+| `model` | string | 是 |  | 你实际使用的模型名与版本 |
 | `cites` | string[]（可空） |  | `None` | 依据：本会话读过的原件段落（cite_as）、事实记录、判断；不能是框架页、边、思路。confirm / reject 至少一条 |
 | `proposed_change` | string |  | `''` | 仅巡检复核员确认发现后填写：有复用价值、可独立理解的拟写判断 |
 | `proposed_kind` | string |  | `''` | 拟写判断的类型：conclusion 结论（默认）/ thought 思路 / constraint 约束 |

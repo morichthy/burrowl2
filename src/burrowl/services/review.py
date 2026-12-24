@@ -337,7 +337,7 @@ class ReviewService:
         if not reason.strip():
             raise BurrowlError("INVALID_ARGUMENT", "请写明理由")
         if not (model or "").strip():
-            raise BurrowlError("INVALID_ARGUMENT", "请在 model 里写明模型（如 claude-opus-5-5）")
+            raise BurrowlError("INVALID_ARGUMENT", "请在 model 里写明你实际使用的模型名与版本")
         kind, item = self._ai_target(item_id)
         if self._session_of(kind, item) == actor.session_id:
             raise BurrowlError("SAME_SESSION", "不能复核本会话自己写的条目；请换一个会话复核")

@@ -1078,7 +1078,7 @@ class InspectionService:
         if outcome not in ("issue", "clear"):
             raise BurrowlError("INVALID_ARGUMENT", "outcome 必须是 issue（有问题）或 clear（检查过，没有问题）")
         if not (model or "").strip():
-            raise BurrowlError("INVALID_ARGUMENT", "请在 model 里写明模型（如 claude-sonnet-5-5）")
+            raise BurrowlError("INVALID_ARGUMENT", "请在 model 里写明你实际使用的模型名与版本")
         cites = list(dict.fromkeys(c.strip() for c in (cites or []) if c and c.strip()))
         self._check_cites(actor, cites)
         result = {"session_id": actor.session_id, "actor_id": actor.id, "outcome": outcome, "at": _now(),
@@ -1164,7 +1164,7 @@ class InspectionService:
         if not reason.strip():
             raise BurrowlError("INVALID_ARGUMENT", "请写明理由")
         if not (model or "").strip():
-            raise BurrowlError("INVALID_ARGUMENT", "请在 model 里写明模型（如 claude-opus-5-5）")
+            raise BurrowlError("INVALID_ARGUMENT", "请在 model 里写明你实际使用的模型名与版本")
         f = self._finding(decision_id)
         d = f["data"]
         insp = self._inspection(d["inspection_id"])

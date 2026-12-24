@@ -35,20 +35,32 @@ def test_mcp_channel_is_ai_and_cannot_call_user_ops(ws, monkeypatch):
     assert actor_for("cli").kind == "ai"  # agent 在子进程里调用命令行，仍记为 AI
 
 
-def test_cli_ai_session_follows_parent_process(monkeypatch):
-    """设计稿 07 D-11：命令行以 AI 身份调用、没有 BURROWL_SESSION 时，同一父进程、同一天是同一会话。"""
-    from datetime import date
+def test_cli_ai_must_name_its_session(ws, human, monkeypatch):
+    """命令行以 AI 身份调用（设计稿 18 D-31）：同一终端里的两个任务各带自己的会话号，不带就拒绝、什么都不写。"""
+    from typer.testing import CliRunner
 
-    from burrowl.core.ids import kind_of
-    from burrowl.interfaces.runtime import parent_session
+    from burrowl.interfaces.cli import app
+
+    def run(*args):
+        out = CliRunner().invoke(app, ["call", *args, "--data", str(ws.root)])
+        return json.loads(out.stdout)
+
     monkeypatch.setenv("BURROWL_ACTOR_ID", "ai:script")
-    monkeypatch.delenv("BURROWL_SESSION", raising=False)
-    assert actor_for("cli").session_id == actor_for("cli").session_id == parent_session()
-    day = date(2026, 11, 9)
-    assert parent_session(42, day) == parent_session(42, day) != parent_session(43, day)
-    assert kind_of(parent_session(42, day)) == "session"
-    monkeypatch.setenv("BURROWL_SESSION", "ses_01JC0000000000000000000009")
-    assert actor_for("cli").session_id == "ses_01JC0000000000000000000009"
+    a, b = (run("reading.open", f"purpose={p}")["session_id"] for p in ("任务A", "任务B"))
+    assert a != b
+    before = ws.ledger.query("SELECT COUNT(*) AS n FROM events")[0]["n"]
+    assert run("search", "query=泵压")["code"] == "SESSION_REQUIRED"
+    assert run("reading.resume")["code"] == "SESSION_REQUIRED"
+    assert run("search", "query=泵压", "--reading-session", "ses_nope")["code"] == "NOT_FOUND"
+    assert ws.ledger.query("SELECT COUNT(*) AS n FROM events")[0]["n"] == before
+    run("search", "query=泵压", "--reading-session", a)
+    run("reading.resume", f"session_id={a}", "reason=resume")
+    assert len(ws.reading.get(a)["searches"]) == 1 and ws.reading.get(b)["searches"] == []
+    monkeypatch.setenv("BURROWL_ACTOR_ID", "ai:other")
+    assert run("search", "query=泵压", "--reading-session", a)["code"] == "FORBIDDEN"
+    monkeypatch.delenv("BURROWL_ACTOR_ID")
+    assert "code" not in run("search", "query=泵压")  # 人不受影响
+    assert run("search", "query=泵压", "--reading-session", a)["code"] == "INVALID_ARGUMENT"
 
 
 def test_arguments_validated_all_at_once(ws, human):
@@ -75,7 +87,9 @@ def test_mcp_failures_are_ok_false_results_not_protocol_errors(ws):
 
     async def run():
         async with Client(build_server(ws)) as client:
-            return [await client.call_tool(name, args) for name, args in calls]
+            opened = await client.call_tool("reading_open", {"purpose": "x"})
+            sid = json.loads(opened.content[0].text)["session_id"]
+            return [await client.call_tool(name, {**args, "reading_session": sid}) for name, args in calls]
 
     missing, no_arg, bad_type, fine = asyncio.run(run())
     assert not any(r.is_error for r in (missing, no_arg, bad_type, fine))

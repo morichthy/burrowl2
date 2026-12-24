@@ -20,7 +20,11 @@ from pathlib import Path
 from ..core.actor import Actor
 from ..core.errors import BurrowlError
 from ..core.ids import new_id
+from . import agent_sessions
 
+EVENTS_WITH_ROW = ("SELECT e.*, v.rowid AS row_order FROM events e "
+                   "JOIN event_versions v ON v.id = e.id AND v.version = e.version")
+ORDERING = ("order", "last_read")  # 只用于判断先后，不给工作台
 LIST_LIMIT = 30
 MAX_ITEMS_PER_CALL = 30
 ITEM_MAX = 300
@@ -38,12 +42,6 @@ PROCEDURE = [
     "2. 对照文件清单：有变化的文件按需重读；清单不完整就用 context_files 补登记，然后 confirm=true 确认。",
     "3. stale_reads 是边界前读过、之后没再读的原件段落：要用于动手、决策或写判断时先用 artifact_read 重读。",
     "4. 用 context_check 提交核对结果（没有冲突也提交）；工作集该改的用 context_update 改成当前最终状态。",
-]
-COMMON_LOCATIONS = [
-    "Claude Code：项目与用户级 CLAUDE.md、~/.claude/projects/<项目>/memory/、计划文件、"
-    "对话记录 ~/.claude/projects/<项目>/<会话>.jsonl",
-    "Codex：AGENTS.md（项目与 ~/.codex/）、~/.codex/sessions/ 下的对话记录",
-    "通用：handoff / progress / plan / todo 等你在维护的文件；用户为本次任务指定的上下文文件",
 ]
 HINT_OPEN = ("这个会话还没有打开阅读会话：请调用 reading_open 写下目的并登记你的上下文文件"
              "（规则、记忆、计划、进度、交接、对话记录）；人在工作台的\"阅读会话\"里看。")
@@ -105,7 +103,9 @@ class ReadingService:
         return [session_id, *self._attached_from(session_id)]
 
     def _opened(self, session_id: str) -> bool:
-        return bool(self._q("SELECT 1 FROM events WHERE session_id = ? AND op IN ('reading.open', 'reading.note') "
+        """是任务自己的阅读会话（打开过、接回过或写过旧笔记），不是只有零散记录的进程会话号：不能并进别的会话。"""
+        return bool(self._q("SELECT 1 FROM events WHERE session_id = ? "
+                            "AND op IN ('reading.open', 'reading.resume', 'reading.note') "
                             "LIMIT 1", (session_id,)))
 
     def resolve(self, session_id: str) -> str:
@@ -120,10 +120,14 @@ class ReadingService:
         """一个会话的全部过程事件：本会话号与并入的进程会话号下的，加上人从工作台写给它的（input.session）。"""
         ids = self.members(session_id)
         marks = ",".join("?" * len(ids))
-        rows = self._q(f"SELECT * FROM events WHERE session_id IN ({marks})", tuple(ids))
-        rows += self._q("SELECT * FROM events WHERE op LIKE 'context.%' AND session_id NOT IN "
-                        f"({marks}) AND json_extract(data, '$.input.session') = ?", (*ids, session_id))
-        return sorted(rows, key=lambda e: (e["created_at"], e["seq"]))
+        rows = self._q(f"{EVENTS_WITH_ROW} WHERE e.session_id IN ({marks})", tuple(ids))
+        rows += self._q(f"{EVENTS_WITH_ROW} WHERE e.op LIKE 'context.%' AND e.session_id NOT IN "
+                        f"({marks}) AND json_extract(e.data, '$.input.session') = ?", (*ids, session_id))
+        # 时间戳会相同（Windows 时钟约 15 毫秒一跳），seq 又只在一个会话号内可比，所以同一时刻按写入顺序排（D-33）
+        rows.sort(key=lambda e: (e["created_at"], e["row_order"]))
+        for n, e in enumerate(rows, 1):
+            e["order"] = n
+        return rows
 
     def _ai_actor_ids(self, session_id: str) -> set[str]:
         ids = {e["actor_id"] for e in self._events(session_id) if e["actor_kind"] == "ai"}
@@ -141,21 +145,27 @@ class ReadingService:
             raise BurrowlError("FORBIDDEN", f"{what}由 AI 维护；人在工作台的会话页编辑工作集", {"actor": actor.id})
 
     def open(self, actor: Actor, *, purpose: str | None = None, agent: str | None = None,
-             agent_session: str | None = None, forked_from: str | None = None, fixed: bool = False) -> dict:
-        """开一个阅读会话。本进程会话号还没打开过就用它；已打开过（同一进程里的新任务）就新开一个号。
+             agent_session: str | None = None, forked_from: str | None = None, fixed: bool = False,
+             process: str | None = None, agent_title: str | None = None) -> dict:
+        """开一个阅读会话。会话号还只是 MCP 进程编号（process）、或已打开过时新开一个号，否则就用调用者的会话号。
         fixed：会话号由环境变量固定（burrowl 启动的 agent），这时只更新目的，不新开。"""
         self._require_ai(actor, "阅读会话")
         sid = actor.session_id
-        if self._opened(sid) and not fixed:
+        if (sid == process or self._opened(sid)) and not fixed:
             sid = new_id("ses")
         target = self._as(actor, sid)
-        data: dict = {"process_session": actor.session_id}
+        data: dict = {"process_session": process or actor.session_id}
+        if process:
+            data["per_call"] = True  # 归属按每次调用决定（D-27）；没有这个标记的是旧版按进程归属的记录
         if purpose:
             data["purpose"] = _clip(purpose, 500)
         if agent:
             data["agent"] = _clip(agent, 80)
         if agent_session:
             data["agent_session"] = _clip(agent_session, 200)
+        if agent_title:
+            data["agent_title"] = _clip(agent_title, 200)
+        existing = self.by_agent_session(data["agent_session"], actor.id) if agent_session else None
         if forked_from:
             parent = self.resolve(forked_from)
             if not self._events(parent):
@@ -171,12 +181,47 @@ class ReadingService:
                 if state["purpose"] and not purpose:
                     copy["purpose"] = state["purpose"]
                 self._log(target, "context.update", copy)
-        return self._loaded(target, sid, reason=None)
+        out = self._loaded(target, sid, reason=None)
+        if existing and existing != sid and not forked_from:
+            out["existing_session"] = existing
+            out["existing_note"] = (f"这个 agent 会话之前已打开过阅读会话 {existing}：如果还是同一个任务，"
+                                    f"请改用 reading_resume(session_id=\"{existing}\") 接回；是新任务就继续用新的")
+        elif agent_session and not forked_from:
+            out.update(self._fork_note(data["agent_session"], sid))
+        return out
+
+    def _fork_note(self, agent_session: str, sid: str) -> dict:
+        """这个对话其实是从用着某个阅读会话的对话分叉出来的：提示另开一个，不拦（D-34）。"""
+        parent = agent_sessions.forked_from(agent_session)
+        source = self.by_agent_session(parent) if parent else None
+        if not source or self.state(sid)["forked_from"]:
+            return {}
+        return {"fork_note": f"这个对话是从另一个对话分叉出来的，{source} 是原对话的阅读会话：不要接着用它，请调用 "
+                             f"reading_open(forked_from=\"{source}\", agent_session=\"{agent_session}\") 开自己的"}
+
+    def bind(self, actor: Actor, session_id: str) -> str:
+        """核对这个 AI 能不能用这个会话号（D-03、D-27）：会话要存在，且属于同一 AI 身份。返回并入后的会话号。"""
+        self._require_ai(actor, "阅读会话")
+        sid = self.resolve(session_id)
+        if sid == actor.session_id:
+            return sid
+        for table, kind in (("events", " AND actor_kind = 'ai'"), ("reads", "")):  # 每次调用都要核对，先走快路
+            if self._q(f"SELECT 1 FROM {table} WHERE session_id = ? AND actor_id = ?{kind} LIMIT 1", (sid, actor.id)):
+                return sid
+        if not self._events(sid):
+            raise BurrowlError("NOT_FOUND", "当前数据目录里没有这个阅读会话（会话号写错，或默认数据目录被切换了，"
+                               "可用 system_status 查看）", {"session_id": sid})
+        owners = self._ai_actor_ids(sid)
+        if owners and actor.id not in owners:
+            raise BurrowlError("FORBIDDEN", "只能使用同一 AI 身份的阅读会话", {"session_id": sid, "actor": actor.id})
+        return sid
 
     def resume(self, actor: Actor, session_id: str | None = None, *, reason: str = "unknown",
-               fixed: bool = False) -> dict:
+               fixed: bool = False, agent_session: str | None = None, process: str | None = None,
+               agent_title: str | None = None) -> dict:
         """接回一个阅读会话（压缩、恢复、MCP 重启之后）：记一条上下文边界，
-        返回工作集、文件清单、边界前读过的段落与规程。"""
+        返回工作集、文件清单、边界前读过的段落与规程。
+        经 MCP（给了进程编号 process）时每次调用都有明确归属，没有零散记录可并；其他入口仍并入接回前的零散记录。"""
         self._require_ai(actor, "阅读会话")
         if reason not in REASONS:
             raise BurrowlError("INVALID_ARGUMENT", "reason 取 compact / resume / restart / unknown", {"reason": reason})
@@ -185,23 +230,29 @@ class ReadingService:
             if fixed:
                 raise BurrowlError("INVALID_ARGUMENT", "本进程的会话号由 BURROWL_SESSION 固定，不能接到别的会话",
                                    {"session_id": sid})
-            if not self._events(sid):
-                raise BurrowlError("NOT_FOUND", "没有这个阅读会话", {"session_id": sid})
-            owners = self._ai_actor_ids(sid)
-            if owners and actor.id not in owners:  # D-03：只能接回同一 AI 身份的会话
-                raise BurrowlError("FORBIDDEN", "只能接回同一 AI 身份的阅读会话",
-                                   {"session_id": sid, "actor": actor.id})
-            self._log(self._as(actor, sid), "reading.attach", {"from": actor.session_id})
+            self.bind(actor, sid)
+            if process is None:
+                self._log(self._as(actor, sid), "reading.attach", {"from": actor.session_id})
+            elif not self._q("SELECT 1 FROM events WHERE session_id = ? AND op IN ('reading.open', 'reading.attach') "
+                             "AND json_extract(data, '$.input.process_session') = ? LIMIT 1", (sid, process)):
+                self._log(self._as(actor, sid), "reading.attach", {"process_session": process, "per_call": True})
         target = self._as(actor, sid)
-        self._log(target, "reading.resume", {"reason": reason, "version": self.state(sid)["version"]})
-        return self._loaded(target, sid, reason=reason)
+        data = {"reason": reason, "version": self.state(sid)["version"], **self._last_read(sid)}
+        if agent_session:
+            data["agent_session"] = _clip(agent_session, 200)
+        if agent_title:
+            data["agent_title"] = _clip(agent_title, 200)
+        self._log(target, "reading.resume", data)
+        out = self._loaded(target, sid, reason=reason)
+        return {**out, **self._fork_note(data["agent_session"], sid)} if agent_session else out
 
     def _loaded(self, actor: Actor, sid: str, *, reason: str | None) -> dict:
         state = self.state(sid)
         out = {"session_id": sid, "working_set": self._working_set(state), "files": self._files_view(state),
-               "rule": WORKING_SET_RULE}
+               "rule": WORKING_SET_RULE,
+               "session_rule": f"之后每次调用 burrowl 都带 reading_session=\"{sid}\"；只用自己任务的会话号"}
         if reason is None:
-            out["common_locations"] = COMMON_LOCATIONS
+            out["common_locations"] = agent_sessions.locations(state["agent"])
             out["next"] = ("登记本次实际在用的上下文文件（context_files，路径用绝对路径，确认后 confirm=true）；"
                            "把会话号记进你的任务列表或进度文件，压缩或恢复后用 reading_resume 接回。")
         else:
@@ -216,21 +267,31 @@ class ReadingService:
         st: dict = {"session_id": session_id, "purpose": None, "items": {}, "version": 0, "history": [],
                     "counters": {}, "files": {}, "files_confirmed_at": None, "boundaries": [], "checks": [],
                     "dismissed": set(), "human_version": 0, "ai_version": 0, "opened": None, "forked_from": None,
-                    "agent": None, "agent_session": None, "legacy_handoff": None, "attaches": []}
+                    "human_order": 0, "files_confirmed_order": 0, "opened_order": 0, "seen_by": {},
+                    "agent": None, "agent_session": None, "agent_sessions": [],
+                    "agent_titles": {}, "legacy_handoff": None, "attaches": []}
         for e in self._events(session_id):
             op, d = e["op"], ((e["data"] or {}).get("input") or {})
+            if op in ("reading.open", "reading.resume") and (agent_sid := d.get("agent_session")):
+                st["agent_session"] = agent_sid
+                if agent_sid not in st["agent_sessions"]:
+                    st["agent_sessions"].append(agent_sid)
+                st["seen_by"][agent_sid] = st["version"]
+            if op in ("reading.open", "reading.resume") and d.get("agent_title"):
+                st["agent_titles"][d.get("agent_session") or ""] = d["agent_title"]
             if op == "reading.open":
                 st["opened"] = st["opened"] or e["created_at"]
+                st["opened_order"] = st["opened_order"] or e["order"]
                 st["forked_from"] = d.get("forked_from") or st["forked_from"]
                 st["agent"] = d.get("agent") or st["agent"]
-                st["agent_session"] = d.get("agent_session") or st["agent_session"]
                 if d.get("purpose"):
                     st["purpose"] = d["purpose"]
                 st["ai_version"] = st["version"]
             elif op == "reading.attach":
                 st["attaches"].append({"at": e["created_at"], "from": d.get("from")})
             elif op in ("reading.resume", "reading.compact"):
-                st["boundaries"].append({"id": e["id"], "at": e["created_at"], "kind": op.split(".")[1],
+                st["boundaries"].append({"id": e["id"], "at": e["created_at"], "order": e["order"],
+                                         "last_read": d.get("last_read"), "kind": op.split(".")[1],
                                          "reason": d.get("reason") or d.get("trigger") or "compact",
                                          "version": d.get("version", st["version"]), "by": e["actor_id"]})
                 if op == "reading.resume":
@@ -239,13 +300,16 @@ class ReadingService:
                 self._apply_update(st, e, d)
             elif op == "context.seen":
                 st["ai_version"] = max(st["ai_version"], int(d.get("version") or 0))
+                if d.get("agent_session"):
+                    st["seen_by"][d["agent_session"]] = int(d.get("version") or 0)
             elif op == "context.files":
                 self._apply_files(st, e, d)
             elif op == "context.check":
-                st["checks"].append({"id": e["id"], "at": e["created_at"], "conflicts": d.get("conflicts") or [],
+                st["checks"].append({"id": e["id"], "at": e["created_at"], "order": e["order"],
+                                     "conflicts": d.get("conflicts") or [],
                                      "files_confirmed": bool(d.get("files_confirmed")), "note": d.get("note")})
                 if d.get("files_confirmed"):
-                    st["files_confirmed_at"] = e["created_at"]
+                    st["files_confirmed_at"], st["files_confirmed_order"] = e["created_at"], e["order"]
             elif op == "context.dismiss":
                 st["dismissed"].add((d.get("check"), int(d.get("index", -1))))
             elif op == "reading.note":  # 设计稿 13 的旧笔记（D-26）
@@ -257,9 +321,9 @@ class ReadingService:
         st["history"].append({"version": st["version"], "at": e["created_at"], "by": e["actor_id"],
                               "source": source, "changed": changed, "removed": removed, "event": e["id"]})
         if e["actor_kind"] == "human":
-            st["human_version"] = st["version"]
-        elif e["actor_kind"] == "ai":
-            st["ai_version"] = st["version"]
+            st["human_version"], st["human_order"] = st["version"], e["order"]
+        elif e["actor_kind"] == "ai" and st["ai_version"] == st["version"] - 1:
+            st["ai_version"] = st["version"]  # 还有没拉取的人的改动时不前移，否则提示会消失（D-30）
 
     def _apply_update(self, st: dict, e: dict, d: dict) -> None:
         changed, removed = [], []
@@ -317,7 +381,7 @@ class ReadingService:
                 st["files"][path]["active"] = False
                 st["files"][path]["unregistered_at"] = e["created_at"]
         if d.get("confirm"):
-            st["files_confirmed_at"] = e["created_at"]
+            st["files_confirmed_at"], st["files_confirmed_order"] = e["created_at"], e["order"]
             for f in d.get("confirmed") or []:
                 if f["path"] in st["files"]:
                     st["files"][f["path"]]["confirmed_fp"] = f.get("fp")
@@ -349,8 +413,9 @@ class ReadingService:
                 "tokens": self._tokens(state), "budget": self.budget()}
 
     def update(self, actor: Actor, *, set: list[dict] | None = None, remove: list[str] | None = None,  # noqa: A002
-               purpose: str | None = None, session_id: str | None = None) -> dict:
+               purpose: str | None = None, session_id: str | None = None, base_version: int | None = None) -> dict:
         """改工作集（D-06 至 D-09）：set 里带 key 的改写那一项，不带的新增；remove 删除；只写当前最终状态。
+        base_version：调用者手上的版本（D-32），之后别人改过同一项就拒绝；改过别的项就在结果的 missed 里带上。
         AI 改自己会话的；人从工作台改时给 session_id。"""
         if actor.kind == "human":
             if not session_id:
@@ -367,6 +432,13 @@ class ReadingService:
         if len(set or []) > MAX_ITEMS_PER_CALL:
             raise BurrowlError("INVALID_ARGUMENT", f"一次最多改 {MAX_ITEMS_PER_CALL} 项")
         state = self.state(sid)
+        if base_version is not None and not 0 <= base_version <= state["version"]:
+            raise BurrowlError("INVALID_ARGUMENT", f"base_version 不对：当前版本是 v{state['version']}",
+                               {"base_version": base_version, "version": state["version"]})
+        if actor.kind == "ai":
+            touched = [i.get("key") for i in set or [] if isinstance(i, dict)] + list(remove or [])
+            self._guard_unseen(state, sid, [*touched, *(["purpose"] if purpose is not None else [])],
+                               base_version)
         counters = dict(state["counters"])
         clean, missing = [], []
         for raw in set or []:
@@ -413,21 +485,30 @@ class ReadingService:
             self._log(self._as(actor, sid), "context.update", data)
         after = self.state(sid)
         out = {"session_id": sid, "version": after["version"], "keys": [i["key"] for i in clean],
-               "tokens": self._tokens(after), "budget": self.budget()}
+               "tokens": self._tokens(after), "budget": self.budget(),
+               "purpose": after["purpose"]}  # 带上目的：填错成别的任务的会话号时 AI 能看出来
+        if base_version is not None and base_version < state["version"]:
+            out["missed"] = self._diff(state, base_version)  # 他手上版本之后别人的改动：不带上就会以为自己是最新的
         if out["tokens"] > out["budget"]:
             out["warnings"] = [f"OVER_BUDGET：工作集约 {out['tokens']} token，超过预算 {out['budget']}；"
                                "请合并或删除不再需要的项（已完成的目标、被吸收进教训的细节）。已进入人的待处理队列"]
         return out
 
-    def get_working_set(self, actor: Actor, since_version: int | None = None) -> dict:
-        """AI 拉取工作集；since_version 给了只返回之后的改动。拉到人改过的版本时记一条 context.seen。"""
-        self._require_ai(actor, "工作集")
-        sid = self.resolve(actor.session_id)
-        state = self.state(sid)
-        if state["human_version"] > state["ai_version"]:
-            self._log(self._as(actor, sid), "context.seen", {"version": state["version"]})
-        if since_version is None:
-            return {"session_id": sid, "working_set": self._working_set(state), "rule": WORKING_SET_RULE}
+    def _guard_unseen(self, state: dict, sid: str, keys: list, base_version: int | None = None) -> None:
+        """AI 不能盖掉自己还没看到的改动：人的（D-30），以及给了 base_version 时同一会话里另一个对话的（D-32）。"""
+        since = state["ai_version"] if base_version is None else min(base_version, state["ai_version"])
+        unseen = {k for h in state["history"] for k in (*h["changed"], *h["removed"])
+                  if (h["source"] == "human" and h["version"] > state["ai_version"])
+                  or (base_version is not None and h["version"] > base_version)}
+        if hit := sorted(unseen.intersection(str(k) for k in keys if k)):
+            raise BurrowlError("WORKING_SET_CHANGED", f"{'、'.join(hit)} 在你看到的版本之后被改过"
+                               "（人，或用同一个阅读会话的另一个对话），"
+                               f"这次没有写入：先调用 context_get(since_version={since}, "
+                               f"reading_session=\"{sid}\") 拉取改动，以拉到的为准，再决定要不要改",
+                               {"keys": hit, "since_version": since})
+
+    def _diff(self, state: dict, since_version: int) -> dict:
+        """since_version 之后的改动：改过的项（当前状态）、删除的编号、改过的目的。"""
         changed: dict[str, None] = {}
         removed: dict[str, None] = {}
         for h in state["history"]:
@@ -440,11 +521,32 @@ class ReadingService:
                     changed.pop(k, None)
         items = [{k: v for k, v in state["items"][key].items() if k in ("key", "kind", "text", "refs", "said")}
                  for key in changed if key in state["items"]]
-        out = {"session_id": sid, "version": state["version"], "since_version": since_version, "changed": items,
-               "removed": [k for k in removed if k not in state["items"]], "rule": WORKING_SET_RULE}
+        out = {"changed": items, "removed": [k for k in removed if k not in state["items"]]}
         if "purpose" in changed:
             out["purpose"] = state["purpose"]
         return out
+
+    def seen_by(self, state: dict, agent_session: str | None) -> int:
+        """这个 agent 对话看到的工作集版本（D-32）。会话只对应过一个对话时，不带对话号的拉取也算它的。"""
+        if len(state["agent_sessions"]) <= 1:
+            return state["ai_version"]
+        return state["seen_by"].get(agent_session, state["ai_version"])
+
+    def get_working_set(self, actor: Actor, since_version: int | None = None,
+                        agent_session: str | None = None) -> dict:
+        """AI 拉取工作集；since_version 给了只返回之后的改动。拉到人改过的版本时记一条 context.seen。"""
+        self._require_ai(actor, "工作集")
+        sid = self.resolve(actor.session_id)
+        state = self.state(sid)
+        agent_session = _clip(agent_session, 200) or None
+        seen = min(state["ai_version"], self.seen_by(state, agent_session) if agent_session else state["ai_version"])
+        if state["human_version"] > seen:
+            data = {"version": state["version"], **({"agent_session": agent_session} if agent_session else {})}
+            self._log(self._as(actor, sid), "context.seen", data)
+        if since_version is None:
+            return {"session_id": sid, "working_set": self._working_set(state), "rule": WORKING_SET_RULE}
+        return {"session_id": sid, "version": state["version"], "since_version": since_version,
+                **self._diff(state, since_version), "rule": WORKING_SET_RULE}
 
     def notice(self, actor: Actor) -> str | None:
         """人在工作台改了工作集、AI 还没拉取时，给 AI 的一行提示（D-21，事件触发，不是每次都带）。"""
@@ -457,7 +559,8 @@ class ReadingService:
         state = self.state(sid)
         if state["human_version"] > state["ai_version"]:
             return (f"工作集已被人修改到 v{state['version']}（你拿到的是 v{state['ai_version']}）："
-                    f"请调用 context_get(since_version={state['ai_version']}) 拉取改动，以工作集为准。")
+                    f"请调用 context_get(since_version={state['ai_version']}, reading_session=\"{sid}\") "
+                    "拉取改动，以工作集为准。")
         return None
 
     def hint(self, actor: Actor) -> str | None:
@@ -580,26 +683,35 @@ class ReadingService:
         return out
 
     # ---------- 边界与核对 ----------
-    def _last_boundary(self, state: dict) -> str | None:
-        return state["boundaries"][-1]["at"] if state["boundaries"] else None
-
-    def _reads(self, session_id: str) -> list[dict]:
+    def _reads(self, session_id: str, state: dict | None = None) -> list[dict]:
+        """读取记录，按写入顺序；给了 state 时标出 before：最近一次边界之前读的。
+        读取和边界在两张表里，时间戳又可能相同，所以边界记下当时最后一条读取（last_read，D-33）；旧边界没有，只比时间。"""
         ids = self.members(session_id)
         marks = ",".join("?" * len(ids))
-        return self._q(f"SELECT * FROM reads WHERE session_id IN ({marks}) ORDER BY created_at", tuple(ids))
+        rows = self._q("SELECT r.* FROM reads r JOIN read_versions v ON v.id = r.id AND v.version = r.version "
+                       f"WHERE r.session_id IN ({marks}) ORDER BY r.created_at, v.rowid", tuple(ids))
+        boundary = state["boundaries"][-1] if state and state["boundaries"] else None
+        last = next((n for n, r in enumerate(rows) if boundary and r["id"] == boundary["last_read"]), -1)
+        for n, r in enumerate(rows):
+            r["before"] = bool(boundary) and (r["created_at"] < boundary["at"]
+                                              or (r["created_at"] == boundary["at"] and n <= last))
+        return rows
+
+    def _last_read(self, session_id: str) -> dict:
+        rows = self._reads(session_id)
+        return {"last_read": rows[-1]["id"]} if rows else {}
 
     def stale_reads(self, session_id: str, state: dict | None = None) -> list[dict]:
         """最近一次边界之前读过、之后没再读的原件段落（D-16）。"""
         state = state or self.state(session_id)
-        boundary = self._last_boundary(state)
-        if not boundary:
+        if not state["boundaries"]:
             return []
         before: dict[str, dict] = {}
         after: dict[str, set] = {}
-        for r in self._reads(session_id):
+        for r in self._reads(session_id, state):
             d = r["data"] or {}
             anchors = d.get("anchors") or [f"seg-{n}" for n in d.get("segments", [])]
-            if r["created_at"] < boundary:
+            if r["before"]:
                 slot = before.setdefault(r["artifact_id"], {"artifact_id": r["artifact_id"], "anchors": [],
                                                             "last_at": r["created_at"]})
                 slot["anchors"] = list(dict.fromkeys([*slot["anchors"], *anchors]))
@@ -623,10 +735,9 @@ class ReadingService:
             return []
         sid = self.resolve(actor.session_id)
         state = self.state(sid)
-        boundary = self._last_boundary(state)
-        if not boundary:
+        if not state["boundaries"]:
             return []
-        reads = self._reads(sid)
+        reads = self._reads(sid, state)
         out = []
         for c in cites:
             ref = c.get("ref") if isinstance(c, dict) else c
@@ -636,7 +747,7 @@ class ReadingService:
             anchor = ref.split("#", 1)[1] if "#" in ref else None
             mine = [r for r in reads if r["artifact_id"] == base
                     and (anchor is None or anchor in ((r["data"] or {}).get("anchors") or []))]
-            if mine and all(r["created_at"] < boundary for r in mine):
+            if mine and all(r["before"] for r in mine):
                 out.append(ref)
         return out
 
@@ -669,21 +780,65 @@ class ReadingService:
     def compact(self, actor: Actor, session_id: str, trigger: str | None = None) -> dict:
         """钩子记下的压缩边界（执行者 system:hook）。"""
         sid = self.resolve(session_id)
-        event = self._log(Actor(actor.id, "system", sid), "reading.compact", {"trigger": trigger or "auto"})
+        event = self._log(Actor(actor.id, "system", sid), "reading.compact",
+                          {"trigger": trigger or "auto", **self._last_read(sid)})
         return {"session_id": sid, "id": event["id"]}
 
-    def by_agent_session(self, agent_session: str) -> str | None:
-        rows = self._q("SELECT session_id FROM events WHERE op = 'reading.open' "
-                       "AND json_extract(data, '$.input.agent_session') = ? ORDER BY created_at DESC LIMIT 1",
-                       (agent_session,))
+    def by_agent_session(self, agent_session: str, actor_id: str | None = None) -> str | None:
+        """这个 agent 会话最近打开或接回的阅读会话；给了 actor_id 时只看同一 AI 身份的。"""
+        rows = self._q("SELECT session_id FROM events WHERE op IN ('reading.open', 'reading.resume') "
+                       "AND json_extract(data, '$.input.agent_session') = ? AND (? IS NULL OR actor_id = ?) "
+                       "ORDER BY created_at DESC, seq DESC LIMIT 1", (agent_session, actor_id, actor_id))
         return rows[0]["session_id"] if rows else None
+
+    def fork_hinted(self, actor: Actor, agent_session: str, *, mark: bool = False) -> bool:
+        """这个分叉出的对话是否已由钩子提醒过开新会话（D-34）：只提醒一次。mark 记下已提醒。"""
+        if self._q("SELECT 1 FROM events WHERE op = 'reading.fork_hint' "
+                   "AND json_extract(data, '$.input.agent_session') = ? LIMIT 1", (agent_session,)):
+            return True
+        if mark:
+            self._log(actor, "reading.fork_hint", {"agent_session": agent_session})
+        return False
+
+    def forks(self, session_id: str) -> list[dict]:
+        """从这个会话分叉出去的阅读会话。"""
+        rows = self._q("SELECT session_id, data FROM events WHERE op = 'reading.open' "
+                       "AND json_extract(data, '$.input.forked_from') = ? ORDER BY created_at", (session_id,))
+        return [{"session_id": sid, "purpose": self.state(sid)["purpose"]}
+                for sid in dict.fromkeys(r["session_id"] for r in rows)]
+
+    @staticmethod
+    def with_titles(view: dict) -> dict:
+        """给会话补上 agent 对话的标题（D-35）：agent 本机文件里的现名优先，其次是 AI 报的。只给工作台。"""
+        told = view.pop("told_titles", {})
+        view["agent_chats"] = [{"id": a, "title": agent_sessions.title(a) or told.get(a)}
+                               for a in view.get("agent_sessions") or []]
+        if told.get(""):  # 只报了标题、没有对话号
+            view["agent_chats"].append({"id": None, "title": told[""]})
+        return view
+
+    def shared_process(self, session_id: str) -> list[dict]:
+        """和这个会话用过同一个 MCP 进程的其他阅读会话（D-28）。may_mix：有一方是旧版按进程归属的记录，可能互相混入。"""
+        info: dict[str, dict] = {}
+        for r in self._q("SELECT session_id, data FROM events WHERE op IN ('reading.open', 'reading.attach') "
+                         "ORDER BY created_at, seq"):
+            d = (r["data"] or {}).get("input") or {}
+            slot = info.setdefault(r["session_id"], {"process": set(), "old": False, "purpose": None})
+            slot["process"] |= {p for p in (d.get("process_session"), d.get("from")) if p}
+            slot["old"] |= not d.get("per_call")
+            slot["purpose"] = d.get("purpose") or slot["purpose"]
+        me = info.get(session_id)
+        if not me:
+            return []
+        mine = me["process"] | {session_id}
+        return [{"session_id": sid, "purpose": s["purpose"], "may_mix": me["old"] or s["old"]}
+                for sid, s in info.items() if sid != session_id and (s["process"] | {sid}) & mine]
 
     def pending(self, state: dict) -> list[dict]:
         """人的待处理队列（D-20）：核对报出的冲突（之后人改过工作集或忽略了的不算）、工作集超出预算。"""
         out = []
-        last_human = max((h["at"] for h in state["history"] if h["source"] == "human"), default="")
         for c in state["checks"]:
-            if last_human > c["at"]:
+            if state["human_order"] > c["order"]:
                 continue
             for i, conflict in enumerate(c["conflicts"]):
                 if (c["id"], i) not in state["dismissed"]:
@@ -695,16 +850,16 @@ class ReadingService:
         return out
 
     def _status(self, state: dict) -> dict:
-        boundary = self._last_boundary(state)
-        start = boundary or state["opened"]
+        boundary = state["boundaries"][-1] if state["boundaries"] else None
+        start = boundary["order"] if boundary else state["opened_order"]
         confirmed = state["files_confirmed_at"]
         files = self._files_view(state)
         drift = [f for f in files if f["active"] and f["drift"]]
-        return {"files_confirmed": bool(confirmed and (not start or confirmed >= start)) and not any(
+        return {"files_confirmed": bool(confirmed and state["files_confirmed_order"] >= start) and not any(
                     f["drift"] == "missing" for f in drift),
                 "files_confirmed_at": confirmed, "drift": len(drift),
-                "checked": None if not boundary else any(c["at"] >= boundary for c in state["checks"]),
-                "last_boundary": state["boundaries"][-1] if state["boundaries"] else None,
+                "checked": None if not boundary else any(c["order"] > boundary["order"] for c in state["checks"]),
+                "last_boundary": boundary and {k: v for k, v in boundary.items() if k not in ORDERING},
                 "pending": len(self.pending(state))}
 
     # ---------- 工作台读 ----------
@@ -739,7 +894,8 @@ class ReadingService:
                      files=sum(1 for f in state["files"].values() if f.get("active", True)),
                      has_handoff=bool(state["legacy_handoff"]) or any(
                          f.get("kind") == "handoff" and f.get("active", True) for f in state["files"].values()),
-                     boundaries=len(state["boundaries"]), forked_from=state["forked_from"],
+                     boundaries=len(state["boundaries"]), agent=state["agent"], forked_from=state["forked_from"],
+                     agent_sessions=state["agent_sessions"], told_titles=state["agent_titles"],
                      status=self._status(state))
         return out
 
@@ -747,11 +903,10 @@ class ReadingService:
         """一个阅读会话：概要与状态灯、工作集、待处理、文件清单、边界与核对、读了什么、工作集历史。"""
         sid = self.resolve(session_id)
         events = self._events(sid)
-        reads_rows = self._reads(sid)
+        state = self.state(sid)
+        reads_rows = self._reads(sid, state)
         if not events and not reads_rows:
             raise BurrowlError("NOT_FOUND", "没有这个会话的记录", {"session_id": session_id})
-        state = self.state(sid)
-        boundary = self._last_boundary(state)
 
         read: dict[str, dict] = {}
         for r in reads_rows:
@@ -761,9 +916,7 @@ class ReadingService:
                                                        "first_at": r["created_at"], "last_at": r["created_at"]})
             slot["anchors"] = list(dict.fromkeys([*slot["anchors"], *anchors]))
             slot["times"] += 1
-            slot["last_at"] = r["created_at"]
-        for slot in read.values():
-            slot["before_boundary"] = bool(boundary and slot["last_at"] < boundary)
+            slot["last_at"], slot["before_boundary"] = r["created_at"], r["before"]
 
         searches, hit_ids = [], {}
         for e in events:
@@ -787,11 +940,14 @@ class ReadingService:
                      reads_rows[0]["actor_id"] if reads_rows else None)
         reports = []
         for i, b in enumerate(state["boundaries"]):
-            end = state["boundaries"][i + 1]["at"] if i + 1 < len(state["boundaries"]) else "￿"
-            checks = [c for c in state["checks"] if b["at"] <= c["at"] < end]
-            reports.append({**b, "checks": checks})
+            end = state["boundaries"][i + 1]["order"] if i + 1 < len(state["boundaries"]) else math.inf
+            checks = [{k: v for k, v in c.items() if k not in ORDERING} for c in state["checks"]
+                      if b["order"] < c["order"] < end]
+            reports.append({**{k: v for k, v in b.items() if k not in ORDERING}, "checks": checks})
         return {"session_id": sid, "actor": actor, "started_at": min(stamps), "last_at": max(stamps),
                 "agent": state["agent"], "agent_session": state["agent_session"],
+                "agent_sessions": state["agent_sessions"], "told_titles": state["agent_titles"],
+                "shared_process": self.shared_process(sid), "forks": self.forks(sid),
                 "forked_from": state["forked_from"], "attaches": state["attaches"],
                 "purpose": state["purpose"], "working_set": self._working_set(state),
                 "status": self._status(state), "pending": self.pending(state),

@@ -89,7 +89,7 @@ class JudgmentService:
                drop_relations: set[str] | None = None, scope_unclear: bool | None = None,
                add_cites: list | None = None, title: str | None = None) -> dict:
         """写判断的新版本（D-02）。title 给出时替换标题（空字符串清掉），没给沿用上一版。
-        AI 只能改写自己（同一作者或同一会话）写的判断；人可以更正任何判断。
+        AI 只能改写自己会话写的判断（MCP 的 AI 身份都相同，不能只看作者，设计稿 18 D-29）；人可以更正任何判断。
         没给的字段沿用上一版；给了空字符串的 external_author、reopen_condition 清掉它们；
         local_observation 只有人能改（给 False 取消）；scope_unclear 给 False 取消。
         cites 给出时替换上一版的依据（要保留说明就在新值里再写），其他关系照旧沿用，relations 追加；
@@ -100,9 +100,12 @@ class JudgmentService:
             raise BurrowlError("NOT_FOUND", "要改写的判断不存在", {"revises": judgment_id})
         if not (reason or "").strip():
             raise BurrowlError("INVALID_ARGUMENT", "改写判断必须说明原因（revise_reason）")
-        if actor.kind != "human" and not (old["author_id"] == actor.id or (
-                old["session_id"] and old["session_id"] == actor.session_id and old["author_kind"] == actor.kind)):
-            raise BurrowlError("FORBIDDEN", "AI 只能改写自己会话写的判断；对别人的判断请写反驳（opposes）或由人更正",
+        same_session = bool(old["session_id"]) and old["author_kind"] == actor.kind and (
+            self.ws.reading.resolve(old["session_id"]) == self.ws.reading.resolve(actor.session_id))
+        if actor.kind != "human" and not (same_session or (actor.kind != "ai" and old["author_id"] == actor.id)):
+            raise BurrowlError("FORBIDDEN", "AI 只能改写自己会话写的判断：是你在之前的阅读会话里写的，"
+                               "先用 reading_resume 接回那个会话；"
+                               "对别人的判断请写反驳（opposes）或由人更正",
                                {"author": old["author_id"]})
         kind = kind or old["kind"]
         if subkind is None and kind == old["kind"]:

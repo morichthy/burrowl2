@@ -50,14 +50,15 @@ setup.cmd -NoModels       完整包用：只装程序，不动模型
 
 模型与程序版本分开存放：模型在 `<安装根目录>\models\`，各程序版本共用，升级程序时不复制也不删除。安装时按 `models-pack.json` 逐个文件核对 SHA256，已有且相同的不再复制，所以先装完整包、之后只装程序更新包即可；换了模型才需要新的完整包或模型包。完整包带的模型：`jina-embeddings-v2-base-zh`（向量检索，默认开）、`cross-encoder`（重排，默认关）。**MinerU（版面与公式引擎）不随包提供**，需要时按"设置 → 模型与引擎"自行安装，不装也不影响其他功能。装完后：`burrowl init <新的数据目录>`，然后 `burrowl start` 或从开始菜单打开"burrowl 工作台"。更新已有安装后，在工作台首页点"重启服务"并重启 AI 客户端的 MCP 服务。
 
-**升级到 2.6.0（从 2.4.x、2.5.x）**：
+**升级到 2.7.0（从 2.4.x 至 2.6.x）**：
 
-1. 下载 `burrowl-2.6.0-win64.zip`（程序更新包，不含模型），解压后在文件夹里运行 `setup.cmd`：装到上次的安装根目录，已有模型保留。数据目录不用迁移，2.4.x 的数据照常打开；旧的阅读会话笔记会显示在新的会话页里。从 2.5.x 升级只需要这一步和第 2 步。2.6.0 新增数据目录的复制、瘦副本与路径映射，见下文"迁移与备份"，不需要迁移数据。
+1. 下载 `burrowl-2.7.0-win64.zip`（程序更新包，不含模型），解压后在文件夹里运行 `setup.cmd`：装到上次的安装根目录，已有模型保留。数据目录不用迁移，2.4.x 的数据照常打开；旧的阅读会话笔记会显示在新的会话页里。2.6.0 新增数据目录的复制、瘦副本与路径映射，见下文"迁移与备份"，不需要迁移数据。
+   **2.7.0 的行为变化**：AI 每次调用都要指明自己的阅读会话（MCP 参数 `reading_session`，工具说明里标为必填），几个任务共用一个 MCP 进程不再互相混入；没指明返回 `SESSION_REQUIRED`、不执行。以 AI 身份调用命令行的脚本要加 `--reading-session`（或设 `BURROWL_SESSION`）。AI 只能改写自己会话写的判断。登记过的 Skill 目录由安装脚本一起更新；自己复制过 Skill 的要重新复制。
 2. 在工作台首页点"重启服务"（或运行 `burrowl restart`），浏览器按 Ctrl+F5 刷新；重启 AI 客户端的 burrowl MCP 服务（或开新对话）。
-3. 阅读会话的规程会在 AI 第一次调用 `reading_open` 时自动写进 agent 的用户级说明文件（`~/.claude/CLAUDE.md`、`~/.codex/AGENTS.md`，会告诉你写到了哪里）；想现在就写，运行 `burrowl agent-setup`。
-4. 可选：装上钩子，让压缩、恢复时自动接回阅读会话，见下文"长对话的上下文管理：说明文件与钩子"。钩子命令写 `<安装根目录>/bin/burrowl.cmd` 的完整路径（Claude Code 在 Windows 上用 Git Bash 跑钩子，裸名 `burrowl` 找不到）；装好后新开的 agent 会话才生效。
+3. 让 AI 记住阅读会话的规程：运行 `burrowl agent-setup`，不同 agent 的做法见下文"接入 AI 客户端"第 3 步。
+4. 可选：装上钩子，让压缩、恢复时自动接回阅读会话，见下文"长对话的上下文管理：说明文件与钩子"，没有钩子也能用。钩子命令写 `<安装根目录>/bin/burrowl.cmd` 的完整路径（Claude Code 在 Windows 上用 Git Bash 跑钩子，裸名 `burrowl` 找不到）；装好后新开的 agent 会话才生效。
 
-第一次安装用 `burrowl-2.6.0-win64-full.zip`（程序 + 模型），步骤同上，装完后 `burrowl init <新的数据目录>`。
+第一次安装用 `burrowl-2.7.0-win64-full.zip`（程序 + 模型），步骤同上，装完后 `burrowl init <新的数据目录>`。
 
 构建这些包（开发者）：`uv run python packaging/build.py --models <模型目录> --models-pack`；模型文件清单在 `packaging/models.json`。
 
@@ -76,18 +77,58 @@ setup.cmd -NoModels       完整包用：只装程序，不动模型
 
 一个工作台管理所有登记的数据目录：左侧导航底部的方块（或底部状态栏的"数据目录"）进入数据目录页，在那里切换、登记、设为默认、移除登记（不删数据）。网址里的 `?db=名称` 表示当前目录，两个标签页可以各开一个。命令行对应 `burrowl data list | add | default | remove`。每个目录的账本、框架、索引互相独立，一个请求只作用于一个目录。
 
+## 接入 AI 客户端
+
+burrowl 不绑定某一家 agent：能连 MCP（stdio）的客户端都能用。必做的只有第 1 步，后面每多做一步，长对话里就少一件要靠你提醒的事。
+
+**第 1 步 登记 MCP（必做）**
+
 ```bash
 uv run burrowl mcp-config
 ```
 
-这条命令输出标准的 MCP stdio 配置，交给 agent 客户端登记。不带 `--data` 时，AI 每次调用连接当时的默认数据目录，在工作台改了默认就跟着变；要固定连某个目录，用 `mcp-config --data <目录>` 另登记一条（登记名默认 `burrowl-<名称>`）。
+这条命令输出标准的 MCP stdio 配置，按你的客户端的方式登记。不带 `--data` 时，AI 每次调用连接当时的默认数据目录，在工作台改了默认就跟着变；要固定连某个目录，用 `mcp-config --data <目录>` 另登记一条（登记名默认 `burrowl-<名称>`）。
+
+**第 2 步 装 Skill（客户端支持 Skill 时）**：`burrowl skills install <它读取 Skill 的目录>`。不支持的，MCP 自带的说明与工具返回的提示也够用；想更完整，把 `skills/RULES.md` 放进它能读到的规则里。
+
+**第 3 步 让它记住阅读会话规程（建议）**：按你的情况选一种。
+
+| 你的 agent | 怎么做 |
+|---|---|
+| Claude Code、Codex | `burrowl agent-setup`，写进它们的用户级说明文件；AI 第一次调用 `reading_open` 时也会自动写，并告诉你 |
+| 其他，有每次都会加载的说明文件 | `burrowl agent-setup --file <说明文件的绝对路径> --agent <客户端名>`；升级时会一起刷新 |
+| 其他，只能在界面里填系统提示词 | `burrowl agent-setup --print`，把输出粘贴进去；升级后要重新粘贴 |
+| 都没有 | 不用做。上下文被压缩后，由你提醒 AI 接回：工作台会话页有"复制'接回会话'提示"按钮 |
+
+burrowl 按 MCP 客户端报的名字判断是谁，只动调用者自己的文件；不认得的客户端不会猜，`reading_open` 会把上面的做法告诉 AI，由它先征得你同意。写入的内容用标记块 `burrowl:begin…end` 包着，删掉这一块就不会再写回（除非你重新运行 `agent-setup`）。
+
+**第 4 步 装钩子（可选，客户端支持钩子时）**：见下节。
+
+有没有钩子的区别：
+
+| 事情 | 没有钩子 | 有钩子 |
+|---|---|---|
+| 读写、检索、工作集、几个任务同时进行 | 正常 | 正常 |
+| 上下文压缩、恢复后接回会话 | AI 按说明文件自己接回；没有说明文件要你提醒 | 自动提示，并附上工作集 |
+| 你在工作台改了工作集 | AI 下次调用 burrowl 时收到 | 你每次发消息时也会提示 |
+| 在 agent 里分叉（fork / branch）对话 | AI 通常不知道自己是分叉出来的：请告诉它"这是分叉出来的对话，先另开阅读会话" | 自动提示另开；钩子不报 `source=fork` 且对话记录格式不认得时，同左 |
+| 工作台显示 AI 对话标题 | AI 报了 `agent_title` 才有 | 同左；Claude Code、Codex 自动读取 |
 
 ### 长对话的上下文管理：说明文件与钩子（设计稿 18）
 
-一个 agent 任务会话对应一个阅读会话。AI 第一次用 burrowl 时调用 `reading_open`，上下文被压缩或会话恢复后调用 `reading_resume` 重新加载工作集。为了让 AI 在长对话里不忘掉这件事：
+一个 agent 任务会话对应一个阅读会话。AI 第一次用 burrowl 时调用 `reading_open`，上下文被压缩或会话恢复后调用 `reading_resume` 重新加载工作集。之后每次调用都带 `reading_session=会话号`，所以几个任务共用一个 MCP 进程也不会串；不带就返回 `SESSION_REQUIRED`，不执行。
 
-- **说明文件里的固定文字（默认，所有 agent 的兜底）**：`burrowl agent-setup` 把一小段规程写进 agent 的用户级说明文件（`~/.claude/CLAUDE.md`；有 `~/.codex/` 时还有 `~/.codex/AGENTS.md`），用 `<!-- burrowl:begin -->…<!-- burrowl:end -->` 包起来，重复运行只替换这一块，删除这一块即可移除。AI 调用 `reading_open` 时也会检查，缺了就补写，并告诉你写到了哪里。其他 agent 用 `burrowl agent-setup --print` 取出这段文字，加进它每次都会加载的说明文件。
-- **钩子（可选，更确定）**：让 agent 在这三个时机运行 `burrowl hook`，标准输入是钩子的 JSON：会话开始或恢复时注入会话号与工作集（`session-start`），压缩前记一条上下文边界（`pre-compact`），用户发消息时若人在工作台改过工作集则提示 AI（`prompt`）。钩子出错不会影响 agent。可以直接对 agent 说"帮我装上 burrowl 的钩子"。Claude Code 写在 `settings.json`：
+**钩子**：让 agent 在三个时机运行命令，标准输入给一段 JSON，把标准输出放进 AI 的上下文。对任何 agent 都一样：
+
+| 时机 | 命令 | 作用 |
+|---|---|---|
+| 会话开始、恢复、压缩后、分叉后 | `burrowl hook session-start` | 注入会话号、规程与工作集 |
+| 压缩前 | `burrowl hook pre-compact` | 记一条上下文边界 |
+| 用户发消息时 | `burrowl hook prompt` | 人改过工作集时提示 AI |
+
+JSON 里必须有 agent 的对话号（`session_id`、`sessionId`、`thread_id`、`conversation_id` 任一），可以有起因 `source`（`compact`、`resume`、`fork`、`clear`）。你的 agent 字段不同时，用一行脚本转一下即可，例如 `{"session_id": "abc", "source": "compact"}`。钩子出错不会影响 agent。也可以直接对 agent 说"帮我按 burrowl 的 README 装上钩子"。
+
+Claude Code 的写法（`settings.json`）：
 
 ```json
 {
@@ -101,7 +142,7 @@ uv run burrowl mcp-config
 
   **Windows 上要写完整路径**：Claude Code 在 Windows 上通过 Git Bash 运行钩子，Git Bash 按裸名 `burrowl` 找不到 `burrowl.cmd`（返回 127，钩子静默失效）。把命令写成 `D:/…/burrowl/bin/burrowl.cmd hook session-start`（`<安装根目录>/bin/burrowl.cmd`，用正斜杠），另两条同理。装好后可以在终端里试：`echo {"session_id":"t1"} | <安装根目录>\bin\burrowl.cmd hook session-start` 应打印本 agent 会话号与 `reading_open` 的提示，退出码 0。钩子在新开的 agent 会话里才生效。
 
-  Codex 等其他支持钩子的 agent，按它自己的钩子文档把同样三条命令配到会话开始、压缩前、提交提示这三个事件上。
+  其他支持钩子的 agent（Codex 等），按它自己的钩子文档把同样三条命令配到上表的三个时机。
 
 ```bash
 uv run burrowl call search query=压力 limit=5 --data D:/BurrowlData2/main
@@ -110,7 +151,7 @@ uv run burrowl call search query=压力 limit=5 --data D:/BurrowlData2/main
 `burrowl call` 的参数写成 `key=value`（值能按 JSON 解析就按 JSON，例如数字、`true`、列表），也可以用 `@参数.json` 从文件读，或用 `-` 从标准输入读。不建议在 cmd / PowerShell 里直接写整段 JSON：经 `burrowl.cmd` 转发时引号会被拆坏。
 
 
-这条命令从命令行调用任意操作。
+这条命令从命令行调用任意操作。脚本以 AI 身份（`BURROWL_ACTOR_ID=ai:…`）调用时，先 `burrowl call reading.open purpose=…` 拿到会话号，之后每次加 `--reading-session ses_…`，或把它设成环境变量 `BURROWL_SESSION`。
 
 ```bash
 uv run burrowl ops

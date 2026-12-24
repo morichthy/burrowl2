@@ -18,9 +18,11 @@
                                           -              从标准输入读 JSON
                                           一个 JSON 对象  例如 '{"query":"压力"}'
                                                         （在 cmd / PowerShell 里容易被拆坏，建议用前三种）
+                                        以 AI 身份（BURROWL_ACTOR_ID=ai:…）调用时加 --reading-session ses_…
     burrowl ops                         列出操作
     burrowl hook <事件>                  agent 钩子入口（session-start / pre-compact / prompt），从标准输入读 JSON
-    burrowl agent-setup [--print]       把阅读会话的规程写进 agent 的用户级说明文件（设计稿 18 D-23）
+    burrowl agent-setup                 把阅读会话的规程写进 agent 的说明文件（设计稿 18 D-23、D-36）；
+                                        任何 agent 都可以用 --file <说明文件> --agent <客户端名>，或 --print 取文字
     burrowl skills install <目录>       把 Skill 装到 agent 客户端的 Skill 目录
     burrowl upgrade                     刷新所有装过 Skill 的目录（安装脚本切换版本后自动调用）
     burrowl version                     版本与自检
@@ -32,11 +34,12 @@ from pathlib import Path
 import typer
 
 from .. import FORMAT_VERSION, __version__
+from ..core.actor import Actor
 from ..core.errors import BurrowlError
 from ..services.workspace import Workspace
 from . import install
 from .registry import Ctx, call, load
-from .runtime import actor_for, data_dir
+from .runtime import actor_for, data_dir, session_for
 
 app = typer.Typer(add_completion=False, no_args_is_help=True, help="burrowl：AI 原生的研发记录与记忆")
 skills_app = typer.Typer(help="Skill 安装")
@@ -63,7 +66,8 @@ def init_cmd(path: Path, make_default: bool = typer.Option(True, help="登记为
     """建立数据目录并登记。"""
     ws = _workspace(str(path))
     state = install.register_workspace(ws.root, make_default)
-    _print({"data": str(ws.root), "default": state["default"]})
+    _print({"data": str(ws.root), "default": state["default"],
+            "next": "接入 AI：用 burrowl mcp-config 登记 MCP，再运行 burrowl agent-setup（按提示处理你的 agent）"})
 
 
 def _run(fn):
@@ -134,7 +138,9 @@ def data_remove_cmd(name: str):
 def call_cmd(name: str,
              arguments: list[str] | None = typer.Argument(
                  None, help="key=value …、@JSON 文件、- （标准输入）或一个 JSON 对象"),
-             data: str | None = DATA):
+             data: str | None = DATA,
+             reading_session: str | None = typer.Option(
+                 None, "--reading-session", help="以 AI 身份调用时必填：你的阅读会话号（ses_…）")):
     """调用一个操作。"""
     try:
         parsed = parse_arguments(arguments or [])
@@ -142,8 +148,8 @@ def call_cmd(name: str,
         _print({"ok": False, "code": "INVALID_ARGUMENT", "message": f"参数无法解析：{exc}"})
         raise typer.Exit(2) from exc
     ws = _workspace(data)
-    ctx = Ctx(ws=ws, actor=actor_for("cli", ws.config.get("human_id", "human:cli")), channel="cli")
     try:
+        ctx = Ctx(ws=ws, actor=_call_actor(ws, name, reading_session, parsed), channel="cli")
         _print(call(ctx, name, parsed))
     except BurrowlError as exc:
         _print({"ok": False, **exc.problem()})
@@ -151,6 +157,19 @@ def call_cmd(name: str,
     except json.JSONDecodeError as exc:
         _print({"ok": False, "code": "INVALID_ARGUMENT", "message": f"参数不是合法 JSON：{exc}"})
         raise typer.Exit(2) from exc
+
+
+def _call_actor(ws: Workspace, name: str, reading_session: str | None, parsed: dict) -> Actor:
+    """人直接调用；以 AI 身份调用时和 MCP 一样要指明阅读会话（设计稿 18 D-31）。"""
+    actor = actor_for("cli", ws.config.get("human_id", "human:cli"))
+    spec = load().get(name)
+    if actor.kind != "ai":
+        if reading_session:
+            raise BurrowlError("INVALID_ARGUMENT", "--reading-session 只用于以 AI 身份调用（BURROWL_ACTOR_ID=ai:…）")
+        return actor
+    if spec is None or spec.effect not in ("read", "write"):
+        return actor  # 没有这个操作，或 AI 不能用：由 registry.call 报错
+    return actor_for("cli", session_id=session_for(ws, "cli", name, reading_session, parsed.get("session_id")))
 
 
 def parse_arguments(items: list[str]) -> dict:
@@ -307,14 +326,17 @@ def open_cmd(data: str | None = DATA):
 
 @skills_app.command("install")
 def skills_install_cmd(target: Path):
-    """把 Skill 装到指定目录（如 ~/.claude/skills）。只替换本程序写过、用户没改过的文件。"""
+    """把 Skill 装到指定目录（你的 agent 读取 Skill 的目录）。只替换本程序写过、用户没改过的文件。"""
     _print(install.install_skills(target))
 
 
 @app.command("upgrade")
 def upgrade_cmd():
-    """刷新安装记录中所有 Skill 目录。"""
+    """刷新安装记录中所有 Skill 目录，以及写过规程的 agent 说明文件。"""
+    from . import agent_setup  # noqa: PLC0415
     _print(install.upgrade_skills())
+    if files := agent_setup.refresh()["written"]:
+        _print({"agent_files": files})
 
 
 @app.command("hook")
@@ -339,15 +361,18 @@ def hook_cmd(event: str, data: str | None = DATA):
 
 
 @app.command("agent-setup")
-def agent_setup_cmd(print_only: bool = typer.Option(False, "--print", help="只输出那段文字，不写文件")):
-    """把阅读会话的规程写进 agent 的用户级说明文件（~/.claude/CLAUDE.md、~/.codex/AGENTS.md，存在对应目录时）。
-    标记块 burrowl:begin…end，重复运行只替换这一块；删除这一块即可移除。"""
+def agent_setup_cmd(print_only: bool = typer.Option(False, "--print", help="只输出那段文字，不写文件"),
+                    file: str | None = typer.Option(None, "--file", help="它每次都会加载的说明文件（绝对路径）"),
+                    agent: str | None = typer.Option(None, "--agent", help="配合 --file：客户端名")):
+    """把阅读会话的规程写进 agent 每次都会加载的说明文件。不带参数：写进本机认得的 agent 的用户级说明文件，
+    并说明其他 agent 怎么接；--file：写进指定的文件。只替换标记块 burrowl:begin…end，删除这一块即可移除。"""
     from . import agent_setup  # noqa: PLC0415
     if print_only:
         sys.stdout.write(agent_setup.STUB)
-        return
-    result = agent_setup.ensure()
-    _print({**result, "notice": agent_setup.notice(result)})
+    elif file:
+        _print(_run(lambda: agent_setup.add_file(file, agent)))
+    else:
+        _print(agent_setup.setup())
 
 
 @app.command("version")

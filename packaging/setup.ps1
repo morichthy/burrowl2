@@ -246,6 +246,7 @@ if (-not $NoShortcut) {
 & (Join-Path $dest "burrowl.cmd") version
 if ($LASTEXITCODE -ne 0) { throw "安装后自检失败" }
 Write-Host "安装完成。首次使用：burrowl init <新的数据目录>（不能用旧版数据目录），然后 burrowl start 或从开始菜单打开“burrowl 工作台”。"
+Write-Host "接入 AI 客户端（任何支持 MCP 的 agent）：burrowl mcp-config 输出 MCP 配置；burrowl agent-setup 写入阅读会话规程，并说明没有钩子、不认得的 agent 怎么接；详见 README 的“接入 AI 客户端”。"
 Write-Host "2.1 不能打开 2.0 的数据目录：请用 burrowl init 新建数据目录。"
 # 文件同步不会替换已被 Python 进程加载的模块，也不会自动重启服务。
 # 只明确告知用户后续步骤，不终止用户正在进行的阅读或其他工作。

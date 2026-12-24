@@ -1,6 +1,9 @@
+from pathlib import Path
+
 import pytest
 
 from burrowl.core.actor import Actor
+from burrowl.interfaces import install
 from burrowl.services.workspace import Workspace
 
 
@@ -50,12 +53,14 @@ def agent_home(tmp_path_factory, monkeypatch):
     """测试不碰真实的用户级说明文件（设计稿 18 D-23）：agent 家目录指到临时目录。"""
     home = tmp_path_factory.mktemp("agent-home")
     monkeypatch.setenv("BURROWL_AGENT_HOME", str(home))
+    record = tmp_path_factory.mktemp("install") / "burrowl-install.json"  # 写过哪些说明文件记在安装记录里，也隔离
+    real = install._record_path
+    monkeypatch.setattr(install, "_record_path",
+                        lambda: record if install.install_root() == Path.home() / ".burrowl2-dev" else real())
     return home
 
 
 @pytest.fixture(autouse=True)
-def fresh_mcp_session(monkeypatch):
-    """每个测试从"本进程没有 attach 过阅读会话"开始（设计稿 18 D-02 的进程级状态）。"""
-    from burrowl.interfaces import runtime
-    monkeypatch.setattr(runtime, "_attached", None)
+def no_fixed_session(monkeypatch):
+    """测试不受外面设置的 BURROWL_SESSION 影响。"""
     monkeypatch.delenv("BURROWL_SESSION", raising=False)

@@ -6,6 +6,7 @@ import re
 import sys
 from pathlib import Path
 
+from burrowl.interfaces.mcp import SESSION_ARG
 from burrowl.interfaces.registry import load
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,7 +53,7 @@ def test_skills_only_mention_agent_callable_tools():
     problems = []
     for doc in sorted((ROOT / "skills").rglob("*.md")):
         for name in set(re.findall(r"`([a-z]+_[a-z_0-9]+)", doc.read_text(encoding="utf-8"))):
-            if name in agent_tools:
+            if name in agent_tools or name == SESSION_ARG:  # reading_session 是 MCP 层给每个工具加的参数，不是工具
                 continue
             if name in all_tools:
                 problems.append(f"{doc.name}: {name} 只能由人使用，Skill 不应让 agent 调用")

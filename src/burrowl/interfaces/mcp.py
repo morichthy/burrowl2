@@ -12,19 +12,21 @@
 import base64
 import inspect
 import json
-from typing import Any
+from typing import Annotated, Any
 
 import anyio
 from anyio import to_thread
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.utilities.func_metadata import FuncMetadata
 from mcp.server.mcpserver.utilities.types import Image
+from pydantic import Field
 
 from ..core.errors import BurrowlError
 from ..services.workspace import Workspace
+from . import runtime
 from .pool import WorkspacePool
 from .registry import Ctx, OpSpec, call, load
-from .runtime import actor_for
+from .runtime import OWN_SESSION, SESSION_ARG, SESSION_FREE, SESSION_TARGET, actor_for, session_for
 
 INSTRUCTIONS = """burrowl 是 AI 原生的研发记录与记忆工作区，内容分三列：
 原件（原文如实，可作依据）、判断（当时谁依据什么认为了什么，可作依据）、框架（实体页、综合页、关系图，可再生，永远不能作依据）。
@@ -32,9 +34,14 @@ INSTRUCTIONS = """burrowl 是 AI 原生的研发记录与记忆工作区，内�
   例行操作和临时对话留在运行记录。
 - 阅读会话（一个 agent 任务会话对应一个）：第一次用 burrowl 时调用 reading_open（写目的），用 context_files 登记你
   实际在用的上下文文件（规则、记忆、计划、进度、交接、对话记录，绝对路径）并确认，把会话号记进任务列表或进度文件。
+  之后每次调用都带 reading_session=你的会话号：几个任务可能共用一个 MCP 连接，不带就返回 SESSION_REQUIRED
+  （没有执行）。只用自己的会话号，不要用别的任务的；子 agent 做同一任务时用同一个号，独立任务自己 reading_open。
+  这个对话如果是从别的对话分叉（fork / branch）出来的，上下文里的会话号属于原对话：先
+  reading_open(forked_from=那个会话号) 开自己的。
   工作集（context_update）只写当前最终状态：目标、约束（含用户口述的，said 填原话）、决定、经验教训、认知。
   上下文被压缩、会话恢复或 MCP 重启后先调用 reading_resume(session_id, reason)，按返回的规程核对，用 context_check
-  提交；工作集与你的记忆冲突时以工作集为准。结果里出现 notice 说明人改了工作集，用 context_get 拉取。
+  提交；工作集与你的记忆冲突时以工作集为准。结果里出现 notice 说明人改了工作集，用 context_get 拉取；
+  改工作集时带 base_version=你手上的版本；你没看到的改动碰到同一项时返回 WORKING_SET_CHANGED（没有执行）。
   这些都是过程内容，不能作为依据；人在工作台的"阅读会话"里看和维护。
 - 巡检会话不能写判断。巡检员交发现，复核员可附依据提出修改意见，由人确认写入。
 - 对设备或对象动手前先调用 constraints_check；值得留存的操作与测量用 capture_log 记录，条件只记当下能确定的；
@@ -89,6 +96,17 @@ INSTRUCTIONS = """burrowl 是 AI 原生的研发记录与记忆工作区，内�
 
 
 NOTICE_SKIP = ("reading.open", "reading.resume", "context.get")
+SESSION_DESC = "你的阅读会话号（reading_open / reading_resume 返回的 ses_…）"
+
+
+def session_param(name: str) -> inspect.Parameter | None:
+    """MCP 层给工具统一加的参数；在 schema 里就标成必填，AI 不会漏。会话号由环境变量固定的进程不必填。"""
+    if name in OWN_SESSION:
+        return None
+    optional = name in SESSION_FREE or name in SESSION_TARGET or runtime.session_fixed()
+    return inspect.Parameter(SESSION_ARG, inspect.Parameter.KEYWORD_ONLY,
+                             default=None if optional else inspect.Parameter.empty,
+                             annotation=Annotated[str | None if optional else str, Field(description=SESSION_DESC)])
 
 
 def visible_ops() -> list[OpSpec]:
@@ -119,23 +137,40 @@ class _PassThrough(FuncMetadata):
         return dict(self.pre_parse_json(arguments_to_validate))
 
 
+CONTEXT_ARG = "_mcp_context"  # SDK 把请求上下文放进这个参数；不在 schema 里，AI 看不到
+
+
+def _client_name(context: Any) -> str | None:
+    """MCP 客户端在握手时报的名字（任何客户端都有）；拿不到时为 None。"""
+    try:
+        return context.session.client_params.client_info.name or None
+    except (AttributeError, ValueError):  # 没报名字，或不在请求里（SDK 抛 ValueError）
+        return None
+
+
 def _tool(pool: WorkspacePool, spec: OpSpec):
     params = list(inspect.signature(spec.fn).parameters.values())[1:]
+    if extra := session_param(spec.name):
+        params.append(extra)
 
-    def invoke(kwargs: dict) -> Any:
-        ctx = Ctx(ws=pool.resolve(), actor=actor_for("mcp"), channel="mcp")
+    def invoke(kwargs: dict, client: str | None) -> Any:
+        ws, kwargs = pool.resolve(), dict(kwargs)
+        value = kwargs.pop(SESSION_ARG, None) if spec.name not in OWN_SESSION else None
+        sid = session_for(ws, "mcp", spec.name, value, kwargs.get("session_id"))
+        ctx = Ctx(ws=ws, actor=actor_for("mcp", session_id=sid), channel="mcp", client=client)
         result = call(ctx, spec.name, kwargs)
         if isinstance(result, dict) and spec.name not in NOTICE_SKIP:
             # 设计稿 18 D-21：人改了工作集、AI 还没拉取时带一行提示（事件触发，不是每次都带）
             with ctx.ws.lock:
-                notice = ctx.ws.reading.notice(actor_for("mcp"))
+                notice = ctx.ws.reading.notice(ctx.actor)
             if notice:
                 result["notice"] = notice
         return result
 
     async def tool(**kwargs: Any) -> Any:
+        client = _client_name(kwargs.pop(CONTEXT_ARG, None))
         try:
-            result = await to_thread.run_sync(lambda: invoke(kwargs))
+            result = await to_thread.run_sync(lambda: invoke(kwargs, client))
         except Exception as exc:  # noqa: BLE001 - 任何失败都以 ok=false 的结果交给模型，见模块说明
             return json.dumps(error_result(exc), ensure_ascii=False)
         image = result.pop("_image", None) if isinstance(result, dict) else None
@@ -157,6 +192,7 @@ def build_server(target: Workspace | WorkspacePool) -> MCPServer:
     for spec in visible_ops():
         server.add_tool(_tool(pool, spec), name=spec.tool_name, description=spec.summary, structured_output=False)
         registered = server._tool_manager.get_tool(spec.tool_name)  # noqa: SLF001 - SDK 没有替换校验的公开入口
+        registered.context_kwarg = CONTEXT_ARG
         meta = registered.fn_metadata
         registered.fn_metadata = _PassThrough(arg_model=meta.arg_model, output_schema=meta.output_schema,
                                               output_model=meta.output_model, wrap_output=meta.wrap_output)

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { call } from "../api";
-import { Reading, ReadingCard } from "./Reading";
+import { openPrompt, Reading, ReadingCard } from "./Reading";
 
 vi.mock("../api", () => ({ call: vi.fn() }));
 
@@ -56,6 +56,38 @@ it("会话页：第一层状态灯、待处理一行一条，工作集按类型�
   expect(screen.getByText("AI 未核对")).toBeTruthy();
   expect(screen.getByText("边界前读过")).toBeTruthy();
   expect(screen.getByText("参考过")).toBeTruthy();
+});
+
+it("会话页显示对应的 agent 会话、共用 MCP 进程的会话；接回提示要求带会话号", async () => {
+  const shared = [{ session_id: "ses_B", purpose: "核对入口阀", may_mix: true }];
+  vi.mocked(call).mockResolvedValue(detail({
+    agent_chats: [{ id: "cc-1", title: "核对泵压" }, { id: "cc-2", title: null }],
+    forks: [{ session_id: "ses_fork", purpose: "换个思路" }], shared_process: shared,
+  }));
+  const { unmount } = render(<Reading sessionId="ses_A" />);
+  expect(await screen.findByText("cc-1")).toBeTruthy();
+  expect(screen.getByText("cc-2")).toBeTruthy();
+  expect(screen.getByText(/AI 对话：/).textContent).toContain("核对泵压 cc-1");
+  expect(screen.getByText("换个思路").getAttribute("href")).toBe("#/reading/ses_fork");
+  expect(screen.getByText("核对入口阀").getAttribute("href")).toBe("#/reading/ses_B");
+  expect(screen.getByText("旧记录可能混入")).toBeTruthy();
+  expect(openPrompt("ses_A")).toContain('reading_session="ses_A"');
+  unmount();
+  vi.mocked(call).mockResolvedValue(detail({ agent_chats: [], shared_process: [{ ...shared[0], may_mix: false }] }));
+  render(<Reading sessionId="ses_A" />);
+  expect(await screen.findByText(/同一个 MCP 进程里还有 1 个阅读会话/)).toBeTruthy();
+  expect(screen.queryByText("旧记录可能混入")).toBeNull();
+});
+
+it("列表显示最近接上的 AI 对话标题；读不到标题时不显示", async () => {
+  const row = { purpose: "核对", actor: "ai:mcp", items: 0, files: 0, artifacts_read: 0, searches: 0, last_at: "2026-12-24T00:00:00.000Z" };
+  vi.mocked(call).mockResolvedValue([
+    { ...row, session_id: "ses_A", agent_chats: [{ id: "cc-1", title: "旧对话" }, { id: "cc-2", title: "新对话" }] },
+    { ...row, session_id: "ses_B", agent_chats: [{ id: "cc-3", title: null }] },
+  ]);
+  render(<Reading />);
+  expect((await screen.findByText(/AI 对话：新对话/)).textContent).toContain("等 2 个");
+  expect(screen.getAllByText(/AI 对话：/)).toHaveLength(1);
 });
 
 it("人在会话页编辑、删除、新增工作集项，忽略冲突", async () => {

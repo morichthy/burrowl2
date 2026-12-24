@@ -47,6 +47,8 @@
 - **检索效果**：改检索策略时跑评测工作区 `D:/共享桌面/A_work/Burrowl-eval` 的回归题（`tools/run_regression.py`），结果写进报告；大评测（换模型、改排序规则、改检索单元）**先由用户确认**再运行。测试默认看不到本机模型目录（`tests/conftest.py`），用真实模型的测试要设 `BURROWL_TEST_MODELS=<模型目录>`。
 - **导入**：旧目录在导入前后的指纹一致；只能导入到空工作区。
 - **MCP 失败返回**（`tests/test_interfaces.py`）：业务错误、缺参数、参数类型错都是 isError=false 的 `ok:false` 结果，带错误码与逐项路径；成功结果不含 `error`。
+- **阅读会话归属**（`tests/test_context.py`、`test_interfaces.py`）：一个 MCP 进程里几个任务交替、并行调用互不混入；没指明会话时拒绝且什么都不写；AI 没看到的改动不能被它盖掉；先后不依赖时间戳。
+- **不绑定某一家 agent**（`tests/test_context.py`）：没有钩子、不认得的 MCP 客户端只凭工具返回的提示能走通；只写调用者自己的说明文件。测试不能只用 Claude Code、Codex 的名字。
 - **安装**：试装不能改用户 PATH、`BURROWL_ROOT` 和开始菜单快捷方式（2026-11-05 事故，见 DEVELOPMENT_HISTORY H-07）。
 - **模型分离**（`tests/test_packaging.py`）：更新包不含任何模型；完整包含 `models-pack.json` 声明的全部文件；安装时已相同的文件不重写、不同的被修复、包外的模型目录不动。
 

@@ -29,7 +29,10 @@ def _type(schema: dict) -> str:
 
 def render() -> str:
     lines = ["# 操作参考", "", "由 `tools/gen_reference.py` 从代码生成，不要手改。MCP 工具名把点换成下划线；"
-             "effect 为「仅人」「维护」的操作不出现在 MCP 中。", ""]
+             "effect 为「仅人」「维护」的操作不出现在 MCP 中。", "",
+             "MCP 工具（除 `reading_open`、`reading_resume`）另有参数 `reading_session`：你的阅读会话号，必填；"
+             "不带返回 `SESSION_REQUIRED`、不执行（设计稿 18 D-27）。`reading_list`、`server_info`、`system_status`、"
+             "`vocab_get`、`workspace_list` 和带了 `session_id` 的 `reading_get`、`session_events` 可以不带。", ""]
     ops = load()
     lines += ["| 操作 | MCP 工具 | effect | 说明 |", "|---|---|---|---|"]
     for name, spec in sorted(ops.items()):

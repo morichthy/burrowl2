@@ -29,6 +29,7 @@ class Ctx:
     ws: Any            # services.workspace.Workspace
     actor: Actor
     channel: Literal["cli", "http", "mcp"]
+    client: str | None = None  # MCP 客户端在握手时报的名字
 
 
 @dataclass
