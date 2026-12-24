@@ -37,18 +37,19 @@ uv run burrowl serve
 
 | 文件 | 什么时候用 |
 |---|---|
-| `burrowl-<版本>-win64-full.zip` | **第一次安装**：程序 + 向量与重排模型，解压后完全离线可用 |
-| `burrowl-<版本>-win64.zip` | **升级程序**：不含模型，安装时保留已有模型，下载量只有完整包的几分之一 |
-| `burrowl-models-<编号>-win64.zip` | **只更新模型**：模型有变化时才发布，平时不用管 |
+| `burrowl-<版本>-win64.zip` | **程序包**，第一次安装和升级都用它：不含模型，安装时保留已有模型 |
+| `burrowl-models-<编号>-win64.zip` | **模型包**（向量与重排，约 469 MB），第一次安装时再装它：模型有变化时才发布新的，目前是 [v2.4.3](https://github.com/morichthy/burrowl2/releases/tag/v2.4.3) 里的 `burrowl-models-1-win64.zip` |
+
+第一次安装：先解压程序包运行 `setup.cmd`，再解压模型包运行 `setup.cmd -ModelsOnly`，装完就能完全离线使用。第一步用 `-Root` 指定了安装根目录的，第二步不用再写，会装到同一位置。以后升级只装程序包。2.7.0 及以前的版本另有 `-full.zip` 完整包（程序 + 模型），之后不再发布。
 
 ```
 setup.cmd                 解压后在这个文件夹里运行：安装并切换为当前版本
 setup.cmd -Root D:\burrowl  指定安装根目录（默认上次的位置，没有则 %LOCALAPPDATA%\burrowl）
 setup.cmd -ModelsOnly     模型包用：只把 models\ 同步到安装根目录
-setup.cmd -NoModels       完整包用：只装程序，不动模型
+setup.cmd -NoModels       旧版完整包用：只装程序，不动模型
 ```
 
-模型与程序版本分开存放：模型在 `<安装根目录>\models\`，各程序版本共用，升级程序时不复制也不删除。安装时按 `models-pack.json` 逐个文件核对 SHA256，已有且相同的不再复制，所以先装完整包、之后只装程序更新包即可；换了模型才需要新的完整包或模型包。完整包带的模型：`jina-embeddings-v2-base-zh`（向量检索，默认开）、`cross-encoder`（重排，默认关）。**MinerU（版面与公式引擎）不随包提供**，需要时按"设置 → 模型与引擎"自行安装，不装也不影响其他功能。装完后：`burrowl init <新的数据目录>`，然后 `burrowl start` 或从开始菜单打开"burrowl 工作台"。更新已有安装后，在工作台首页点"重启服务"并重启 AI 客户端的 MCP 服务。
+模型与程序版本分开存放：模型在 `<安装根目录>\models\`，各程序版本共用，升级程序时不复制也不删除。安装时按 `models-pack.json` 逐个文件核对 SHA256，已有且相同的不再复制，换了模型才需要新的模型包。模型包里的模型：`jina-embeddings-v2-base-zh`（向量检索，默认开）、`cross-encoder`（重排，默认关）。**MinerU（版面与公式引擎）不随包提供**，需要时按"设置 → 模型与引擎"自行安装，不装也不影响其他功能。装完后：`burrowl init <新的数据目录>`，然后 `burrowl start` 或从开始菜单打开"burrowl 工作台"。更新已有安装后，在工作台首页点"重启服务"并重启 AI 客户端的 MCP 服务。
 
 **升级到 2.7.0（从 2.4.x 至 2.6.x）**：
 
@@ -58,9 +59,7 @@ setup.cmd -NoModels       完整包用：只装程序，不动模型
 3. 让 AI 记住阅读会话的规程：运行 `burrowl agent-setup`，不同 agent 的做法见下文"接入 AI 客户端"第 3 步。
 4. 可选：装上钩子，让压缩、恢复时自动接回阅读会话，见下文"长对话的上下文管理：说明文件与钩子"，没有钩子也能用。钩子命令写 `<安装根目录>/bin/burrowl.cmd` 的完整路径（Claude Code 在 Windows 上用 Git Bash 跑钩子，裸名 `burrowl` 找不到）；装好后新开的 agent 会话才生效。
 
-第一次安装用 `burrowl-2.7.0-win64-full.zip`（程序 + 模型），步骤同上，装完后 `burrowl init <新的数据目录>`。
-
-构建这些包（开发者）：`uv run python packaging/build.py --models <模型目录> --models-pack`；模型文件清单在 `packaging/models.json`。
+构建程序包（开发者）：`uv run python packaging/build.py`；模型有变化时把 `packaging/models.json` 的 `pack` 加一，再加 `--models <模型目录> --models-pack` 生成模型包（同时生成的完整包只用于试装，不发布）。模型文件清单在 `packaging/models.json`。
 
 工作台的常用按键（任何页面按 `?` 可以查看全表；在输入框里打字时单键不生效）：
 

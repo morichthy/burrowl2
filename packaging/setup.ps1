@@ -224,7 +224,12 @@ if (-not $NoModels) {
     } elseif ($Models) {
         throw "指定的模型目录没有 models-pack.json：$Models"
     } else {
-        Write-Host "本安装包不含模型（程序更新包）：保留 $(Join-Path $Root 'models') 里已有的模型。"
+        $installedModels = Join-Path $Root "models"
+        if (Get-ChildItem -LiteralPath $installedModels -Directory -ErrorAction SilentlyContinue) {
+            Write-Host "本安装包不含模型：保留 $installedModels 里已有的模型。"
+        } else {
+            Write-Host "还没有安装模型（向量检索与重排要用）：下载模型包 burrowl-models-<编号>-win64.zip，解压后运行 setup.cmd -ModelsOnly。下载位置见 README 的 安装离线包。"
+        }
     }
 }
 Write-Shim $version

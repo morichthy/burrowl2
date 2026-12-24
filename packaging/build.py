@@ -11,8 +11,8 @@
 
 产物（程序与模型分开，大模型没变时升级只需下载程序更新包）：
     burrowl-<版本>-win64.zip              程序更新包：不含模型，安装时保留已有模型
-    burrowl-<版本>-win64-full.zip         完整离线包：程序 + 模型（--models 时生成）
-    burrowl-models-<pack>-win64.zip       模型包：只更新模型用（--models-pack 时生成）
+    burrowl-<版本>-win64-full.zip         完整离线包：程序 + 模型（--models 时生成；只用于试装，不发布，D-120）
+    burrowl-models-<pack>-win64.zip       模型包：首次安装与更新模型用，模型有变化才发布（--models-pack 时生成）
 
 用法：uv run python packaging/build.py [--skip-frontend] [--models <模型目录>] [--models-pack]
       uv run python packaging/build.py --install [--root <安装根目录>] [--models <模型目录>]

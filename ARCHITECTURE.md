@@ -116,7 +116,7 @@ core         模型取值与规则（纯函数）、ID、引用、错误、身�
 | 复核历史 | 账本 `reviews`（设计稿 04 D-18） | 人和 AI 的复核、请人复核；不是条目，不进检索、不能被引用；撤销写在 `reviews.data.revokes`，写回关系由视图 `effective_relations` 过滤；不能再生 |
 | 判断的复核状态 | 无独立状态：由 `reviews` 里当前版的记录实时算出（`ReviewService.state`）；复核补充的依据参与依据来源的推出 | 不写回判断 |
 | 检索索引（引用段落、检索单元、向量缓存） | `index.sqlite` | 可删除重建；`meta.index_version` 不一致时启动即重建；向量按内容指纹与模型指纹缓存，重建索引不删 |
-| 嵌入与重排模型 | 模型目录：`BURROWL_MODELS_DIR`，否则 `<BURROWL_ROOT 或安装根目录>/models/` | 随**完整离线包**提供（程序更新包不含，安装时按 `models-pack.json` 逐文件核对 SHA256、相同的不复制；MinerU 不提供）；有 `model-manifest.json` 时加载前逐个核对指纹，否则以 onnx 文件的 sha256 为指纹；进程内加载的本地模型，可以自动调用（I12） |
+| 嵌入与重排模型 | 模型目录：`BURROWL_MODELS_DIR`，否则 `<BURROWL_ROOT 或安装根目录>/models/` | 随**模型包**提供（程序包不含；2.7.0 及以前另有完整包，D-120；安装时按 `models-pack.json` 逐文件核对 SHA256、相同的不复制；MinerU 不提供）；有 `model-manifest.json` 时加载前逐个核对指纹，否则以 onnx 文件的 sha256 为指纹；进程内加载的本地模型，可以自动调用（I12） |
 | 配置 | 数据目录 `config.json` | agent 命令模板、传播上限、连接阈值、人的显示名 |
 | 巡检包 | `framework.sqlite` 的 `inspections` | 框架内容，可修改状态；记下范围、任务、探索样本、各次运行与领取的会话（不外发靠它认出巡检会话）；巡检设置在 `config.json` 的 `inspection` 组（设计稿 08） |
 | 巡检原则 | 数据目录 `config.json` 的 `inspection.guidelines`（空表示默认原则 `DEFAULT_GUIDELINES`） | 人在设置页修改；工作台与 MCP 读同一份，领取与运行记下所用版本 `guidelines_sha`；系统强制的规则在代码里，不随它改（设计稿 08 D-36） |
