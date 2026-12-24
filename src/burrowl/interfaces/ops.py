@@ -786,7 +786,8 @@ def _process(ctx: Ctx) -> dict:
 
 @op("reading.open", effect="write")
 def reading_open(ctx: Ctx,
-                 purpose: Annotated[str | None, Field(description="这次任务的目的：要做成什么、为什么用 burrowl")] = None,
+                 purpose: Annotated[str | None, Field(description="这次任务的目的：要做成什么、为什么用 burrowl。"
+                                                                   "第一次写的会成为工作台里的会话标题，之后只有人能改标题")] = None,
                  agent: Annotated[str | None, Field(description="你是哪个 agent；不填时用 MCP 客户端报的名字")] = None,
                  agent_session: Annotated[str | None, Field(description="agent 自己的会话号（钩子或运行环境告诉你时填，用于对应）")] = None,
                  forked_from: Annotated[str | None, Field(description="从已有阅读会话分叉出来时填原会话号（ses_…）：复制它当时的工作集")] = None,
@@ -875,6 +876,12 @@ def context_edit(ctx: Ctx, session_id: str, set: list[dict] | None = None,  # no
     return ctx.ws.reading.update(ctx.actor, set=set, remove=remove, purpose=purpose, session_id=session_id)
 
 
+@op("context.rename", effect="user")
+def context_rename(ctx: Ctx, session_id: str, title: str) -> dict:
+    """人给阅读会话改标题；留空恢复成 AI 第一次写的目的。AI 改写目的不影响标题。"""
+    return ctx.ws.reading.rename(ctx.actor, session_id, title)
+
+
 @op("context.dismiss", effect="user")
 def context_dismiss(ctx: Ctx, session_id: str, check_id: str, index: int) -> dict:
     """人忽略核对报出的一条冲突（从待处理队列移除）。"""
@@ -903,7 +910,7 @@ def _titled(ctx: Ctx, view: dict) -> dict:
 
 @op("reading.list")
 def reading_list(ctx: Ctx, limit: Annotated[int, Field(ge=1, le=100)] = 30) -> list[dict]:
-    """最近的 AI 阅读会话：目的、工作集项数、状态灯（文件清单已确认、边界后已核对、待处理条数）、最后活跃时间。"""
+    """最近的 AI 阅读会话：标题（第一次写的目的，人可以改）、当前目的、工作集项数、状态灯（文件清单已确认、边界后已核对、待处理条数）、最后活跃时间。"""
     items = ctx.ws.reading.sessions(limit)
     return [_titled(ctx, s) for s in items]
 

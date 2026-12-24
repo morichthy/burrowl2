@@ -70,7 +70,7 @@ export function ReadingCard({ limit = 5, large = false }: { limit?: number; larg
           {items.map((s) => (
             <li key={s.session_id}>
               <a href={href("reading", s.session_id)}>
-                <span className="reading-purpose">{s.purpose || <span className="muted">（AI 还没写目的）</span>}</span>
+                <span className="reading-purpose">{s.title || <span className="muted">（AI 还没写目的）</span>}</span>
                 <ChatTitle chats={s.agent_chats} />
                 <span className="reading-meta small-text muted">
                   {large && s.actor ? `${s.agent || s.actor} · ` : ""}工作集 {s.items} 项 · 读原件 {s.artifacts_read} · 检索 {s.searches}
@@ -104,7 +104,7 @@ function ReadingList() {
           {items.map((s) => (
             <li key={s.session_id}>
               <a href={href("reading", s.session_id)}>
-                <span className="reading-purpose">{s.purpose || <span className="muted">（AI 还没写目的）</span>}</span>
+                <span className="reading-purpose">{s.title || <span className="muted">（AI 还没写目的）</span>}</span>
                 <ChatTitle chats={s.agent_chats} />
                 <span className="reading-meta small-text muted">
                   {s.agent || s.actor} · 工作集 {s.items} 项 · 文件 {s.files} · 读原件 {s.artifacts_read} · 检索 {s.searches}
@@ -131,7 +131,7 @@ function ReadingDetail({ sessionId }: { sessionId: string }) {
     <div className="reading">
       {/* ① 概要与状态灯 */}
       <Panel
-        title={view.purpose || "（AI 还没写这次任务的目的）"}
+        title={<SessionTitle sessionId={sid} title={view.title} onChange={reload} />}
         actions={<span className="muted small-text" title={sid}>{view.actor} · {shortId(sid)}</span>}
       >
         <p className="reading-summary">
@@ -160,6 +160,35 @@ function ReadingDetail({ sessionId }: { sessionId: string }) {
   );
 }
 
+// 会话标题（设计稿 18 D-37）：第一次写的目的，AI 之后改目的不影响它，只有人能改
+function SessionTitle({ sessionId, title, onChange }: { sessionId: string; title: string | null; onChange: () => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const save = async () => {
+    try {
+      await call("context.rename", { session_id: sessionId, title: draft });
+      setDraft(null);
+      onChange();
+    } catch (e: any) {
+      toast(e.message, "bad");
+    }
+  };
+  if (draft === null) {
+    return (
+      <>
+        {title || "（AI 还没写这次任务的目的）"}{" "}
+        <button type="button" className="link small" onClick={() => setDraft(title ?? "")}>改标题</button>
+      </>
+    );
+  }
+  return (
+    <form className="ws-editor" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+      <input aria-label="会话标题" autoFocus size={40} value={draft} maxLength={200} placeholder="留空恢复成第一次写的目的" onChange={(e) => setDraft(e.target.value)} />
+      <button type="submit" className="small">保存</button>
+      <button type="button" className="link small" onClick={() => setDraft(null)}>取消</button>
+    </form>
+  );
+}
+
 // 这个阅读会话对应哪些 agent 会话、和哪些阅读会话用过同一个 MCP 进程（设计稿 18 D-28）
 function SessionLinks({ view }: { view: any }) {
   const chats: any[] = view.agent_chats ?? [];
@@ -176,7 +205,7 @@ function SessionLinks({ view }: { view: any }) {
         </div>
       )}
       {forks.length > 0 && (
-        <div>分叉出：{forks.map((f, i) => <span key={f.session_id}>{i > 0 && "、"}<a href={href("reading", f.session_id)}>{f.purpose || shortId(f.session_id)}</a></span>)}</div>
+        <div>分叉出：{forks.map((f, i) => <span key={f.session_id}>{i > 0 && "、"}<a href={href("reading", f.session_id)}>{f.title || shortId(f.session_id)}</a></span>)}</div>
       )}
       {shared.length > 0 && (
         <details>
@@ -186,7 +215,7 @@ function SessionLinks({ view }: { view: any }) {
           </summary>
           <ul className="reading-items">
             {shared.map((s) => (
-              <li key={s.session_id}><a href={href("reading", s.session_id)}>{s.purpose || shortId(s.session_id)}</a></li>
+              <li key={s.session_id}><a href={href("reading", s.session_id)}>{s.title || shortId(s.session_id)}</a></li>
             ))}
           </ul>
         </details>
@@ -244,7 +273,7 @@ function WorkingSetPanel({ sessionId, view, onChange }: { sessionId: string; vie
   return (
     <Panel title="工作集" actions={<span className="muted small-text">只写当前最终状态；压缩后 AI 会重新加载这一层，你改了它会在 AI 下次调用时收到提示</span>}>
       <div className="ws-purpose">
-        <span className="ws-label">目的</span>
+        <span className="ws-label" title="AI 会随进展更新；改它不影响会话标题">当前目的</span>
         {editing === "purpose" ? (
           <ItemEditor value={draft} onChange={setDraft} onSave={() => void edit({ purpose: draft })} onCancel={() => setEditing(null)} />
         ) : (

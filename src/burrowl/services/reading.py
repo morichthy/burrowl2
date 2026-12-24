@@ -179,7 +179,7 @@ class ReadingService:
             if items or state["purpose"]:
                 copy: dict = {"set": items, "fork": data["forked_from"]}
                 if state["purpose"] and not purpose:
-                    copy["purpose"] = state["purpose"]
+                    copy["purpose"], copy["title"] = state["purpose"], state["title"]
                 self._log(target, "context.update", copy)
         out = self._loaded(target, sid, reason=None)
         if existing and existing != sid and not forked_from:
@@ -264,7 +264,8 @@ class ReadingService:
 
     # ---------- 折叠状态 ----------
     def state(self, session_id: str) -> dict:
-        st: dict = {"session_id": session_id, "purpose": None, "items": {}, "version": 0, "history": [],
+        st: dict = {"session_id": session_id, "purpose": None, "first_purpose": None, "renamed": None,
+                    "items": {}, "version": 0, "history": [],
                     "counters": {}, "files": {}, "files_confirmed_at": None, "boundaries": [], "checks": [],
                     "dismissed": set(), "human_version": 0, "ai_version": 0, "opened": None, "forked_from": None,
                     "human_order": 0, "files_confirmed_order": 0, "opened_order": 0, "seen_by": {},
@@ -285,7 +286,7 @@ class ReadingService:
                 st["forked_from"] = d.get("forked_from") or st["forked_from"]
                 st["agent"] = d.get("agent") or st["agent"]
                 if d.get("purpose"):
-                    st["purpose"] = d["purpose"]
+                    self._set_purpose(st, d["purpose"])
                 st["ai_version"] = st["version"]
             elif op == "reading.attach":
                 st["attaches"].append({"at": e["created_at"], "from": d.get("from")})
@@ -310,11 +311,20 @@ class ReadingService:
                                      "files_confirmed": bool(d.get("files_confirmed")), "note": d.get("note")})
                 if d.get("files_confirmed"):
                     st["files_confirmed_at"], st["files_confirmed_order"] = e["created_at"], e["order"]
+            elif op == "context.rename":
+                st["renamed"] = d.get("title") or None
             elif op == "context.dismiss":
                 st["dismissed"].add((d.get("check"), int(d.get("index", -1))))
             elif op == "reading.note":  # 设计稿 13 的旧笔记（D-26）
                 self._apply_note(st, e, d)
+        st["title"] = st["renamed"] or st["first_purpose"]
         return st
+
+    @staticmethod
+    def _set_purpose(st: dict, purpose: str | None) -> None:
+        """目的总取最新一次；第一次写的留作会话标题，AI 之后改目的不影响它（D-37）。"""
+        st["purpose"] = purpose or None
+        st["first_purpose"] = st["first_purpose"] or st["purpose"]
 
     def _bump(self, st: dict, e: dict, changed: list[str], removed: list[str], source: str) -> None:
         st["version"] += 1
@@ -328,7 +338,9 @@ class ReadingService:
     def _apply_update(self, st: dict, e: dict, d: dict) -> None:
         changed, removed = [], []
         if "purpose" in d:
-            st["purpose"] = d["purpose"] or None
+            if d.get("fork") and d.get("title"):  # 没写自己的目的的分叉沿用来源会话的标题
+                st["first_purpose"] = st["first_purpose"] or d["title"]
+            self._set_purpose(st, d["purpose"])
             changed.append("purpose")
         for key in d.get("remove") or []:
             if st["items"].pop(key, None) is not None:
@@ -344,7 +356,7 @@ class ReadingService:
 
     def _apply_note(self, st: dict, e: dict, d: dict) -> None:
         if "purpose" in d:
-            st["purpose"] = d["purpose"]
+            self._set_purpose(st, d["purpose"])
         if "findings" in d:
             removed = [k for k, i in st["items"].items() if i["kind"] == "finding"]
             for k in removed:
@@ -777,6 +789,15 @@ class ReadingService:
         self._log(actor, "context.dismiss", {"session": sid, "check": check_id, "index": int(index)})
         return {"session_id": sid, "dismissed": [check_id, index]}
 
+    def rename(self, actor: Actor, session_id: str, title: str) -> dict:
+        """人给会话改标题（D-37）；清空就恢复成第一次写的目的。不是工作集的内容，不动版本号，也不提示 AI。"""
+        actor.require_human("修改阅读会话的标题")
+        sid = self.resolve(session_id)
+        if not self._events(sid):
+            raise BurrowlError("NOT_FOUND", "没有这个阅读会话", {"session_id": session_id})
+        self._log(actor, "context.rename", {"session": sid, "title": _clip(title, 200)})
+        return {"session_id": sid, "title": self.state(sid)["title"]}
+
     def compact(self, actor: Actor, session_id: str, trigger: str | None = None) -> dict:
         """钩子记下的压缩边界（执行者 system:hook）。"""
         sid = self.resolve(session_id)
@@ -786,9 +807,10 @@ class ReadingService:
 
     def by_agent_session(self, agent_session: str, actor_id: str | None = None) -> str | None:
         """这个 agent 会话最近打开或接回的阅读会话；给了 actor_id 时只看同一 AI 身份的。"""
-        rows = self._q("SELECT session_id FROM events WHERE op IN ('reading.open', 'reading.resume') "
-                       "AND json_extract(data, '$.input.agent_session') = ? AND (? IS NULL OR actor_id = ?) "
-                       "ORDER BY created_at DESC, seq DESC LIMIT 1", (agent_session, actor_id, actor_id))
+        rows = self._q(f"{EVENTS_WITH_ROW} WHERE e.op IN ('reading.open', 'reading.resume') "
+                       "AND json_extract(e.data, '$.input.agent_session') = ? AND (? IS NULL OR e.actor_id = ?) "
+                       "ORDER BY e.created_at DESC, v.rowid DESC LIMIT 1",  # seq 跨会话不可比（D-33）
+                       (agent_session, actor_id, actor_id))
         return rows[0]["session_id"] if rows else None
 
     def fork_hinted(self, actor: Actor, agent_session: str, *, mark: bool = False) -> bool:
@@ -804,7 +826,7 @@ class ReadingService:
         """从这个会话分叉出去的阅读会话。"""
         rows = self._q("SELECT session_id, data FROM events WHERE op = 'reading.open' "
                        "AND json_extract(data, '$.input.forked_from') = ? ORDER BY created_at", (session_id,))
-        return [{"session_id": sid, "purpose": self.state(sid)["purpose"]}
+        return [{"session_id": sid, "title": self.state(sid)["title"]}
                 for sid in dict.fromkeys(r["session_id"] for r in rows)]
 
     @staticmethod
@@ -823,15 +845,14 @@ class ReadingService:
         for r in self._q("SELECT session_id, data FROM events WHERE op IN ('reading.open', 'reading.attach') "
                          "ORDER BY created_at, seq"):
             d = (r["data"] or {}).get("input") or {}
-            slot = info.setdefault(r["session_id"], {"process": set(), "old": False, "purpose": None})
+            slot = info.setdefault(r["session_id"], {"process": set(), "old": False})
             slot["process"] |= {p for p in (d.get("process_session"), d.get("from")) if p}
             slot["old"] |= not d.get("per_call")
-            slot["purpose"] = d.get("purpose") or slot["purpose"]
         me = info.get(session_id)
         if not me:
             return []
         mine = me["process"] | {session_id}
-        return [{"session_id": sid, "purpose": s["purpose"], "may_mix": me["old"] or s["old"]}
+        return [{"session_id": sid, "title": self.state(sid)["title"], "may_mix": me["old"] or s["old"]}
                 for sid, s in info.items() if sid != session_id and (s["process"] | {sid}) & mine]
 
     def pending(self, state: dict) -> list[dict]:
@@ -889,7 +910,8 @@ class ReadingService:
         out = sorted(seen.values(), key=lambda s: s["last_at"], reverse=True)[:limit]
         for s in out:
             state = self.state(s["session_id"])
-            s.update(purpose=state["purpose"], items=len(state["items"]), version=state["version"],
+            s.update(title=state["title"], purpose=state["purpose"],
+                     items=len(state["items"]), version=state["version"],
                      findings=sum(1 for i in state["items"].values() if i["kind"] == "finding"),
                      files=sum(1 for f in state["files"].values() if f.get("active", True)),
                      has_handoff=bool(state["legacy_handoff"]) or any(
@@ -949,7 +971,7 @@ class ReadingService:
                 "agent_sessions": state["agent_sessions"], "told_titles": state["agent_titles"],
                 "shared_process": self.shared_process(sid), "forks": self.forks(sid),
                 "forked_from": state["forked_from"], "attaches": state["attaches"],
-                "purpose": state["purpose"], "working_set": self._working_set(state),
+                "title": state["title"], "purpose": state["purpose"], "working_set": self._working_set(state),
                 "status": self._status(state), "pending": self.pending(state),
                 "files": self._files_view(state), "reports": reports, "stale_reads": self.stale_reads(sid, state),
                 "history": list(reversed(state["history"])), "legacy_handoff": state["legacy_handoff"],

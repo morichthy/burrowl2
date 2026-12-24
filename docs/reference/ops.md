@@ -44,6 +44,7 @@ MCP 工具（除 `reading_open`、`reading_resume`）另有参数 `reading_sessi
 | [`context.edit`](#contextedit) | — | 仅人（工作台/命令行） | 人在会话页编辑工作集（新增、改写、删除）；AI 下次调用 burrowl 时会收到提示并拉取改动。 |
 | [`context.files`](#contextfiles) | context_files | 写入 | 维护上下文文件清单（设计稿 18）：人在工作台按清单查看这些文件；handoff、plan、progress 三类登记与确认时留快照。 |
 | [`context.get`](#contextget) | context_get | 写入 | 拉取当前会话的工作集；since_version 给了只返回改动的项与删除的 key。 |
+| [`context.rename`](#contextrename) | — | 仅人（工作台/命令行） | 人给阅读会话改标题；留空恢复成 AI 第一次写的目的。AI 改写目的不影响标题。 |
 | [`context.update`](#contextupdate) | context_update | 写入 | 改工作集（设计稿 18）：工作集只写现在是什么——目标、约束、决定、经验教训、认知，每项只保留最新状态； 错误有复用价值时提炼成 lesson。工作集会在压缩后被重新加载，保持简洁（有预算，超出时提示）。 |
 | [`coverage.view`](#coverageview) | coverage_view | 读取 | 覆盖图：原件段落分五档（被引用 / 读过未引 / 命中未读 / 相关未读 / 冷区）。框架内容，不能作为依据； 没读过不等于有用。 |
 | [`data.blob_audit`](#datablob_audit) | — | 维护（工作台/命令行） | 文件完整性：账本引用、却不在 blobs/ 里的文件。瘦副本里跳过的单独计数，不算丢失。 |
@@ -115,7 +116,7 @@ MCP 工具（除 `reading_open`、`reading_resume`）另有参数 `reading_sessi
 | [`point.write`](#pointwrite) | point_write | 写入 | 写一条要点：为经验复用、快速导航与联想而写的轻判断（框架层，不能作为依据；设计稿 17）。 写之前先 search，说的是同一件事就并进已有要点（revises + add_cites）；返回整条内容、相似的要点（similar） 与写法提示（warnings）。需要当依据时按判断的规则另写判断。 |
 | [`reading.file`](#readingfile) | reading_file | 读取 | 查看会话登记过的一个上下文文件（只给工作台，人点击时调用；MCP 不可用）。 |
 | [`reading.get`](#readingget) | reading_get | 读取 | 一个阅读会话的全部内容：状态灯、工作集、待处理、文件清单、压缩报告、边界前读过的段落、读了什么、工作集历史。 |
-| [`reading.list`](#readinglist) | reading_list | 读取 | 最近的 AI 阅读会话：目的、工作集项数、状态灯（文件清单已确认、边界后已核对、待处理条数）、最后活跃时间。 |
+| [`reading.list`](#readinglist) | reading_list | 读取 | 最近的 AI 阅读会话：标题（第一次写的目的，人可以改）、当前目的、工作集项数、状态灯（文件清单已确认、边界后已核对、待处理条数）、最后活跃时间。 |
 | [`reading.note`](#readingnote) | reading_note | 写入 | 旧版阅读会话笔记（设计稿 13），保留给旧客户端：已由 reading_open、context_update、context_files 代替，请改用它们。 |
 | [`reading.open`](#readingopen) | reading_open | 写入 | 打开阅读会话（设计稿 18）：一个 agent 任务会话对应一个阅读会话，第一次用 burrowl 时调用。返回会话号（请记进你的 任务列表或进度文件）、工作集、文件清单与常见的上下文文件位置；之后每次调用都带 reading_session=这个会话号。 压缩、恢复或 MCP 重启后用 reading_resume 接回。 |
 | [`reading.resume`](#readingresume) | reading_resume | 写入 | 压缩、恢复或 MCP 重启之后接回阅读会话：记一条上下文边界，返回完整工作集（与你的记忆冲突时以它为准）、 文件清单及变化、边界前读过之后没再读的原件段落（stale_reads）与核对规程；核对后用 context_check 提交。 |
@@ -520,6 +521,15 @@ reading_resume 之后提交核对结果（没有冲突也提交）：冲突进�
 |---|---|---|---|---|
 | `since_version` | integer（可空） |  | `None` | 只要这个版本之后的改动（人在工作台改了工作集时，提示里会给出） |
 | `agent_session` | string（可空） |  | `None` | agent 自己的会话号（钩子或运行环境告诉你时填）：按对话记下谁已拉取 |
+
+## context.rename
+
+人给阅读会话改标题；留空恢复成 AI 第一次写的目的。AI 改写目的不影响标题。
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `session_id` | string | 是 |  |  |
+| `title` | string | 是 |  |  |
 
 ## context.update
 
@@ -1215,7 +1225,7 @@ review.submit 的旧名称，参数与效果相同。
 
 ## reading.list
 
-最近的 AI 阅读会话：目的、工作集项数、状态灯（文件清单已确认、边界后已核对、待处理条数）、最后活跃时间。
+最近的 AI 阅读会话：标题（第一次写的目的，人可以改）、当前目的、工作集项数、状态灯（文件清单已确认、边界后已核对、待处理条数）、最后活跃时间。
 
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
@@ -1238,7 +1248,7 @@ review.submit 的旧名称，参数与效果相同。
 
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
-| `purpose` | string（可空） |  | `None` | 这次任务的目的：要做成什么、为什么用 burrowl |
+| `purpose` | string（可空） |  | `None` | 这次任务的目的：要做成什么、为什么用 burrowl。第一次写的会成为工作台里的会话标题，之后只有人能改标题 |
 | `agent` | string（可空） |  | `None` | 你是哪个 agent；不填时用 MCP 客户端报的名字 |
 | `agent_session` | string（可空） |  | `None` | agent 自己的会话号（钩子或运行环境告诉你时填，用于对应） |
 | `forked_from` | string（可空） |  | `None` | 从已有阅读会话分叉出来时填原会话号（ses_…）：复制它当时的工作集 |

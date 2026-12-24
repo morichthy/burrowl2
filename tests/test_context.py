@@ -76,7 +76,7 @@ def test_concurrent_tasks_in_one_process_do_not_mix(ws, pump_log):
     assert [r["id"] for r in va["read"]] == [pump_log["id"]] and vb["read"] == []
     assert [w["id"] for w in va["written"]] == [wrote["id"]] and vb["written"] == []
     assert len(va["reports"]) == 1 and vb["reports"] == []
-    assert va["shared_process"] == [{"session_id": b, "purpose": "任务B", "may_mix": False}]
+    assert va["shared_process"] == [{"session_id": b, "title": "任务B", "may_mix": False}]
 
 
 def test_parallel_calls_keep_their_own_session(ws):
@@ -148,7 +148,7 @@ def test_old_process_bound_sessions_are_marked_as_possibly_mixed(ws):
     ws.capture.log(a, "reading.open", input={"process_session": a.session_id, "purpose": "A"}, source_class="inferred")
     ws.capture.log(b, "reading.open", input={"process_session": a.session_id, "purpose": "B"}, source_class="inferred")
     ws.reading.open(c, purpose="另一个进程")
-    assert ws.reading.get(a.session_id)["shared_process"] == [{"session_id": b.session_id, "purpose": "B", "may_mix": True}]
+    assert ws.reading.get(a.session_id)["shared_process"] == [{"session_id": b.session_id, "title": "B", "may_mix": True}]
     assert ws.reading.get(c.session_id)["shared_process"] == []
 
 
@@ -261,6 +261,34 @@ def test_unforked_conversation_gets_no_fork_hint(ws, ai, agent_home):
     _transcript(agent_home, "chat-plain", ("chat-plain", None), ("chat-parent", None))  # 自己的行在最前：不是分叉
     assert hooks.run(ws, "prompt", {"session_id": "chat-plain"}) == ""
     assert "分叉出来的新对话" not in hooks.run(ws, "session-start", {"session_id": "chat-plain", "source": "startup"})
+
+
+def test_title_is_the_first_purpose_and_only_humans_change_it(ws, ai, human):
+    """AI 每轮改写目的，标题不跟着变；人改的标题不动工作集版本、不提示 AI（D-37）。"""
+    sid = call(_mcp(ws, ai.session_id), "reading.open", {"purpose": "核对 3 号泵"})["session_id"]
+    for text in ("读日志", "写报告"):
+        call(_mcp(ws, sid), "context.update", {"purpose": text})
+    http = _http(ws, human)
+
+    def shown():
+        view = call(http, "reading.get", {"session_id": sid})
+        row = next(s for s in call(http, "reading.list", {}) if s["session_id"] == sid)
+        assert (view["title"], view["purpose"]) == (row["title"], row["purpose"])
+        return view["title"], view["purpose"]
+    assert shown() == ("核对 3 号泵", "写报告")
+    version = ws.reading.state(sid)["version"]
+    call(http, "context.rename", {"session_id": sid, "title": "三号泵"})
+    call(_mcp(ws, sid), "context.update", {"purpose": "收尾", "base_version": version})
+    assert shown() == ("三号泵", "收尾") and ws.reading.notice(_mcp(ws, sid).actor) is None
+    child = call(_mcp(ws, ai.session_id), "reading.open", {"forked_from": sid})["session_id"]
+    own = call(_mcp(ws, ai.session_id), "reading.open", {"forked_from": sid, "purpose": "换个思路"})["session_id"]
+    assert (ws.reading.state(child)["title"], ws.reading.state(own)["title"]) == ("三号泵", "换个思路")
+    call(http, "context.rename", {"session_id": sid, "title": ""})  # 清空恢复成第一次写的目的
+    assert shown()[0] == "核对 3 号泵"
+    with pytest.raises(BurrowlError):
+        call(_mcp(ws, sid), "context.rename", {"session_id": sid, "title": "AI 改名"})
+    with pytest.raises(BurrowlError):
+        call(http, "context.rename", {"session_id": "ses_01JC0000000000000000000099", "title": "x"})
 
 
 def test_workbench_shows_titles_of_bound_conversations(ws, ai, human, agent_home):

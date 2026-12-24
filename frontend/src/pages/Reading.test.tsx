@@ -8,16 +8,16 @@ beforeEach(() => vi.mocked(call).mockReset());
 
 const status = { files_confirmed: true, files_confirmed_at: "t", drift: 0, checked: true, last_boundary: null, pending: 1 };
 const session = {
-  session_id: "ses_A", actor: "ai:claude", purpose: "核对泵压", searches: 2, artifacts_read: 1, items: 3, findings: 1, files: 2,
+  session_id: "ses_A", actor: "ai:claude", title: "核对泵压", purpose: "正在写报告", searches: 2, artifacts_read: 1, items: 3, findings: 1, files: 2,
   boundaries: 1, last_at: "2026-11-13T01:00:00.000Z", status,
 };
 
 function detail(extra: any = {}) {
   return {
     session_id: "ses_A", actor: "ai:claude", started_at: "2026-11-13T00:00:00.000Z", last_at: "2026-11-13T01:00:00.000Z",
-    purpose: "核对泵压", forked_from: null, agent: null, attaches: [], status,
+    title: "核对泵压", purpose: "正在写报告", forked_from: null, agent: null, attaches: [], status,
     working_set: {
-      version: 4, purpose: "核对泵压", tokens: 40, budget: 2000,
+      version: 4, purpose: "正在写报告", tokens: 40, budget: 2000,
       items: [
         { key: "C-1", kind: "constraint", text: "不要停泵", said: "别停泵", refs: [] },
         { key: "L-1", kind: "lesson", text: "压力表要等 5 分钟稳定", refs: [] },
@@ -59,10 +59,10 @@ it("会话页：第一层状态灯、待处理一行一条，工作集按类型�
 });
 
 it("会话页显示对应的 agent 会话、共用 MCP 进程的会话；接回提示要求带会话号", async () => {
-  const shared = [{ session_id: "ses_B", purpose: "核对入口阀", may_mix: true }];
+  const shared = [{ session_id: "ses_B", title: "核对入口阀", may_mix: true }];
   vi.mocked(call).mockResolvedValue(detail({
     agent_chats: [{ id: "cc-1", title: "核对泵压" }, { id: "cc-2", title: null }],
-    forks: [{ session_id: "ses_fork", purpose: "换个思路" }], shared_process: shared,
+    forks: [{ session_id: "ses_fork", title: "换个思路" }], shared_process: shared,
   }));
   const { unmount } = render(<Reading sessionId="ses_A" />);
   expect(await screen.findByText("cc-1")).toBeTruthy();
@@ -80,7 +80,7 @@ it("会话页显示对应的 agent 会话、共用 MCP 进程的会话；接回�
 });
 
 it("列表显示最近接上的 AI 对话标题；读不到标题时不显示", async () => {
-  const row = { purpose: "核对", actor: "ai:mcp", items: 0, files: 0, artifacts_read: 0, searches: 0, last_at: "2026-12-24T00:00:00.000Z" };
+  const row = { title: "核对", actor: "ai:mcp", items: 0, files: 0, artifacts_read: 0, searches: 0, last_at: "2026-12-24T00:00:00.000Z" };
   vi.mocked(call).mockResolvedValue([
     { ...row, session_id: "ses_A", agent_chats: [{ id: "cc-1", title: "旧对话" }, { id: "cc-2", title: "新对话" }] },
     { ...row, session_id: "ses_B", agent_chats: [{ id: "cc-3", title: null }] },
@@ -107,6 +107,18 @@ it("人在会话页编辑、删除、新增工作集项，忽略冲突", async (
   expect(call).toHaveBeenCalledWith("context.edit", { session_id: "ses_A", set: [{ kind: "goal", text: "核对入口阀" }] });
   fireEvent.click(screen.getByRole("button", { name: "忽略" }));
   expect(call).toHaveBeenCalledWith("context.dismiss", { session_id: "ses_A", check_id: "evt_c", index: 0 });
+});
+
+it("标题固定、当前目的另行显示；人可以改标题", async () => {
+  vi.mocked(call).mockImplementation(async (name: string) => (name === "reading.get" ? detail() : {}));
+  render(<Reading sessionId="ses_A" />);
+  expect((await screen.findByRole("heading", { name: /核对泵压/ })).textContent).not.toContain("正在写报告");
+  expect(screen.getByText("正在写报告")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "改标题" }));
+  fireEvent.change(screen.getByLabelText("会话标题"), { target: { value: "三号泵核对" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  expect(call).toHaveBeenCalledWith("context.rename", { session_id: "ses_A", title: "三号泵核对" });
+  await waitFor(() => expect(screen.queryByLabelText("会话标题")).toBeNull());
 });
 
 it("上下文文件：点查看实时读，可切换到快照", async () => {
