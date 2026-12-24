@@ -49,15 +49,18 @@ setup.cmd -ModelsOnly     模型包用：只把 models\ 同步到安装根目录
 setup.cmd -NoModels       旧版完整包用：只装程序，不动模型
 ```
 
-模型与程序版本分开存放：模型在 `<安装根目录>\models\`，各程序版本共用，升级程序时不复制也不删除。安装时按 `models-pack.json` 逐个文件核对 SHA256，已有且相同的不再复制，换了模型才需要新的模型包。模型包里的模型：`jina-embeddings-v2-base-zh`（向量检索，默认开）、`cross-encoder`（重排，默认关）。**MinerU（版面与公式引擎）不随包提供**，需要时按"设置 → 模型与引擎"自行安装，不装也不影响其他功能。装完后：`burrowl init <新的数据目录>`，然后 `burrowl start` 或从开始菜单打开"burrowl 工作台"。更新已有安装后，在工作台首页点"重启服务"并重启 AI 客户端的 MCP 服务。
+模型与程序版本分开存放：模型在 `<安装根目录>\models\`，各程序版本共用，升级程序时不复制也不删除。安装时按 `models-pack.json` 逐个文件核对 SHA256，已有且相同的不再复制，换了模型才需要新的模型包。模型包里的模型：`jina-embeddings-v2-base-zh`（向量检索，默认开）、`cross-encoder`（重排，默认关）。**MinerU（版面与公式引擎）不随包提供**，需要时按"设置 → 模型与引擎"自行安装，不装也不影响其他功能。装完后：新开一个终端运行 `burrowl init <新的数据目录>`，然后 `burrowl start` 或从开始菜单打开"burrowl 工作台"，再按"接入 AI 客户端"让 AI 接入。更新已有安装后，在工作台首页点"重启服务"并重启 AI 客户端的 MCP 服务。
 
-**升级到 2.7.0（从 2.4.x 至 2.6.x）**：
+**升级到 2.8.0（从 2.4.x 至 2.7.x）**：
 
-1. 下载 `burrowl-2.7.0-win64.zip`（程序更新包，不含模型），解压后在文件夹里运行 `setup.cmd`：装到上次的安装根目录，已有模型保留。数据目录不用迁移，2.4.x 的数据照常打开；旧的阅读会话笔记会显示在新的会话页里。2.6.0 新增数据目录的复制、瘦副本与路径映射，见下文"迁移与备份"，不需要迁移数据。
-   **2.7.0 的行为变化**：AI 每次调用都要指明自己的阅读会话（MCP 参数 `reading_session`，工具说明里标为必填），几个任务共用一个 MCP 进程不再互相混入；没指明返回 `SESSION_REQUIRED`、不执行。以 AI 身份调用命令行的脚本要加 `--reading-session`（或设 `BURROWL_SESSION`）。AI 只能改写自己会话写的判断。登记过的 Skill 目录由安装脚本一起更新；自己复制过 Skill 的要重新复制。
-2. 在工作台首页点"重启服务"（或运行 `burrowl restart`），浏览器按 Ctrl+F5 刷新；重启 AI 客户端的 burrowl MCP 服务（或开新对话）。
-3. 让 AI 记住阅读会话的规程：运行 `burrowl agent-setup`，不同 agent 的做法见下文"接入 AI 客户端"第 3 步。
-4. 可选：装上钩子，让压缩、恢复时自动接回阅读会话，见下文"长对话的上下文管理：说明文件与钩子"，没有钩子也能用。钩子命令写 `<安装根目录>/bin/burrowl.cmd` 的完整路径（Claude Code 在 Windows 上用 Git Bash 跑钩子，裸名 `burrowl` 找不到）；装好后新开的 agent 会话才生效。
+1. 下载 `burrowl-2.8.0-win64.zip`，解压后运行 `setup.cmd`：装到上次的安装根目录，已有模型保留，数据不用迁移。登记过的 Skill 目录和用户级说明文件由安装脚本一起更新；自己复制过 Skill 的要重新安装。
+2. 在工作台首页点"重启服务"（或运行 `burrowl restart`），浏览器按 Ctrl+F5 刷新；重启 AI 客户端的 burrowl MCP 服务。
+3. 把 `burrowl agent-setup --prompt` 输出的那段话发给 AI，让它核对接入：以前登记的 MCP 要在 `env` 里补上 `"PYTHONSAFEPATH": "1"`，写在项目说明文件或系统提示词里的规则要更新，见下文"接入 AI 客户端"。
+
+行为变化：
+- **2.8.0**：阅读会话页分为约定、AI 当前的理解、材料、agent 自己的文件；会话标题固定，只有你能改。
+- **2.7.0**：AI 每次调用都要用 `reading_session` 指明自己的阅读会话，没指明返回 `SESSION_REQUIRED`、不执行；以 AI 身份调用命令行的脚本要加 `--reading-session`（或设 `BURROWL_SESSION`）；AI 只能改写自己会话写的判断。
+- **2.6.0**：新增数据目录的复制、瘦副本与路径映射，见下文"迁移与备份"。
 
 构建程序包（开发者）：`uv run python packaging/build.py`；模型有变化时把 `packaging/models.json` 的 `pack` 加一，再加 `--models <模型目录> --models-pack` 生成模型包（同时生成的完整包只用于试装，不发布）。模型文件清单在 `packaging/models.json`。
 
@@ -78,28 +81,43 @@ setup.cmd -NoModels       旧版完整包用：只装程序，不动模型
 
 ## 接入 AI 客户端
 
-burrowl 不绑定某一家 agent：能连 MCP（stdio）的客户端都能用。必做的只有第 1 步，后面每多做一步，长对话里就少一件要靠你提醒的事。
+burrowl 不绑定某一家 agent：能连 MCP（stdio）的客户端都能用。各家的配置位置、说明文件和钩子都不一样，**最省事的是让 AI 自己接**：
+
+```bash
+burrowl agent-setup --prompt
+```
+
+把输出的那段话发给你的 AI（安装程序结束时也会显示）。它会运行 `burrowl agent-setup --guide` 拿到填好本机路径的步骤，查清自己支持什么，列出要改的文件，等你同意后再动手并逐项验证。AI 不能运行命令时，你运行 `--guide`，把输出贴给它。步骤全文见 [docs/AGENT_INSTALL.md](docs/AGENT_INSTALL.md)。
+
+| 谁来做 | 事情 |
+|---|---|
+| 安装程序 | 装程序和模型；升级时更新登记过的 Skill 和用户级说明文件 |
+| AI（各家不同，要它自己适配） | 按自己的格式登记 MCP；找到 Skill 目录；选对说明文件；看钩子支不支持、字段要不要转换；验证 |
+| 你 | 选安装位置和数据目录；同意 AI 要改的文件；重启客户端；只能填系统提示词的，粘贴进去 |
+
+下面是同样四步的手动做法。必做的只有第 1 步，后面每多做一步，长对话里就少一件要靠你提醒的事。从源码运行时，命令前加 `uv run`。
 
 **第 1 步 登记 MCP（必做）**
 
 ```bash
-uv run burrowl mcp-config
+burrowl mcp-config
 ```
 
 这条命令输出标准的 MCP stdio 配置，按你的客户端的方式登记。不带 `--data` 时，AI 每次调用连接当时的默认数据目录，在工作台改了默认就跟着变；要固定连某个目录，用 `mcp-config --data <目录>` 另登记一条（登记名默认 `burrowl-<名称>`）。
 
 **第 2 步 装 Skill（客户端支持 Skill 时）**：`burrowl skills install <它读取 Skill 的目录>`。不支持的，MCP 自带的说明与工具返回的提示也够用；想更完整，把 `skills/RULES.md` 放进它能读到的规则里。
 
-**第 3 步 让它记住阅读会话规程（建议）**：按你的情况选一种。
+**第 3 步 让它记住阅读会话的交互规则（建议）**：写进去的是几条短规则，压缩之后 AI 靠它知道要先接回会话。按你的情况选一种。
 
 | 你的 agent | 怎么做 |
 |---|---|
 | Claude Code、Codex | `burrowl agent-setup`，写进它们的用户级说明文件；AI 第一次调用 `reading_open` 时也会自动写，并告诉你 |
 | 其他，有每次都会加载的说明文件 | `burrowl agent-setup --file <说明文件的绝对路径> --agent <客户端名>`；升级时会一起刷新 |
+| 其他，只有项目里的说明文件 | 同上，加 `--project`，每个项目各写一次。它可能进版本库、影响同事，客户端支持不入库的个人说明文件时优先写那个；升级时不自动刷新。在 Git 仓库里的文件自动按这种处理 |
 | 其他，只能在界面里填系统提示词 | `burrowl agent-setup --print`，把输出粘贴进去；升级后要重新粘贴 |
 | 都没有 | 不用做。上下文被压缩后，由你提醒 AI 接回：工作台会话页有"复制'接回会话'提示"按钮 |
 
-burrowl 按 MCP 客户端报的名字判断是谁，只动调用者自己的文件；不认得的客户端不会猜，`reading_open` 会把上面的做法告诉 AI，由它先征得你同意。写入的内容用标记块 `burrowl:begin…end` 包着，删掉这一块就不会再写回（除非你重新运行 `agent-setup`）。
+burrowl 按 MCP 客户端报的名字判断是谁，只动调用者自己的文件；不认得的客户端不会猜，`reading_open` 会把上面的做法告诉 AI，由它先征得你同意。AI 打开会话时会报告它看到的规则版本，没加载到或版本旧了会再说明一次。写入的内容用标记块 `burrowl:begin…end` 包着，删掉这一块就不会再写回（除非你重新运行 `agent-setup`）。
 
 **第 4 步 装钩子（可选，客户端支持钩子时）**：见下节。
 
@@ -107,41 +125,38 @@ burrowl 按 MCP 客户端报的名字判断是谁，只动调用者自己的文�
 
 | 事情 | 没有钩子 | 有钩子 |
 |---|---|---|
-| 读写、检索、工作集、几个任务同时进行 | 正常 | 正常 |
-| 上下文压缩、恢复后接回会话 | AI 按说明文件自己接回；没有说明文件要你提醒 | 自动提示，并附上工作集 |
-| 你在工作台改了工作集 | AI 下次调用 burrowl 时收到 | 你每次发消息时也会提示 |
+| 读写、检索、约定、几个任务同时进行 | 正常 | 正常 |
+| 上下文压缩、恢复后接回会话 | AI 按说明文件自己接回；没有说明文件时只靠工具说明里的一句话，可能要你提醒 | 自动放回交互规则、约定和材料索引 |
+| 你在工作台改了约定 | AI 下次调用 burrowl 时收到 | 你每次发消息时也会提示 |
 | 在 agent 里分叉（fork / branch）对话 | AI 通常不知道自己是分叉出来的：请告诉它"这是分叉出来的对话，先另开阅读会话" | 自动提示另开；钩子不报 `source=fork` 且对话记录格式不认得时，同左 |
 | 工作台显示 AI 对话标题 | AI 报了 `agent_title` 才有 | 同左；Claude Code、Codex 自动读取 |
 
 ### 长对话的上下文管理：说明文件与钩子（设计稿 18）
 
-一个 agent 任务会话对应一个阅读会话。AI 第一次用 burrowl 时调用 `reading_open`，上下文被压缩或会话恢复后调用 `reading_resume` 重新加载工作集。之后每次调用都带 `reading_session=会话号`，所以几个任务共用一个 MCP 进程也不会串；不带就返回 `SESSION_REQUIRED`，不执行。
+一个 agent 任务会话对应一个阅读会话。AI 第一次用 burrowl 时调用 `reading_open`，上下文被压缩或会话恢复后调用 `reading_resume` 重新加载约定。之后每次调用都带 `reading_session=会话号`，所以几个任务共用一个 MCP 进程也不会串；不带就返回 `SESSION_REQUIRED`，不执行。
+
+会话页分四部分：
+
+| 部分 | 内容 | 会回到 AI 的上下文吗 |
+|---|---|---|
+| 约定 | 约束、决定、经验教训、任务级目标，标明是你说的、你写的还是 AI 推断的；你可以确认、修改 | 会：打开、接回会话和压缩后给全部 |
+| AI 当前的理解 | AI 自述在做什么、依据哪些假设、哪里没把握；可以对照压缩前后，不对就写一句纠正 | 不会；只有你的纠正会成为一条约定 |
+| 材料 | 读过、引用过、搜过什么，各自支撑什么；标出压缩后还没重读的 | 只给索引，用到时再重读 |
+| agent 自己的文件 | 登记的计划、进度、交接等文件；你也可以登记 | 只给文件名单 |
+
+进展和计划由 agent 自己的摘要和文件管，burrowl 不另存一份。对话中途不会定时提醒 AI：它忘了登记文件或记约定时，你在会话页看到后自己补，或直接告诉它。
 
 **钩子**：让 agent 在三个时机运行命令，标准输入给一段 JSON，把标准输出放进 AI 的上下文。对任何 agent 都一样：
 
 | 时机 | 命令 | 作用 |
 |---|---|---|
-| 会话开始、恢复、压缩后、分叉后 | `burrowl hook session-start` | 注入会话号、规程与工作集 |
+| 会话开始、恢复、压缩后、分叉后 | `burrowl hook session-start` | 新对话提示怎么打开会话；恢复、压缩后放回交互规则、约定、材料索引 |
 | 压缩前 | `burrowl hook pre-compact` | 记一条上下文边界 |
-| 用户发消息时 | `burrowl hook prompt` | 人改过工作集时提示 AI |
+| 用户发消息时 | `burrowl hook prompt` | 平时不输出；人改过约定时提示 AI 拉取 |
 
-JSON 里必须有 agent 的对话号（`session_id`、`sessionId`、`thread_id`、`conversation_id` 任一），可以有起因 `source`（`compact`、`resume`、`fork`、`clear`）。你的 agent 字段不同时，用一行脚本转一下即可，例如 `{"session_id": "abc", "source": "compact"}`。钩子出错不会影响 agent。也可以直接对 agent 说"帮我按 burrowl 的 README 装上钩子"。
+JSON 里必须有 agent 的对话号（`session_id`、`sessionId`、`thread_id`、`conversation_id` 任一），可以有起因 `source`（`compact`、`resume`、`fork`、`clear`）。你的 agent 字段不同时，用一行脚本转一下即可，例如 `{"session_id": "abc", "source": "compact"}`。钩子出错不会影响 agent。
 
-Claude Code 的写法（`settings.json`）：
-
-```json
-{
-  "hooks": {
-    "SessionStart": [{ "hooks": [{ "type": "command", "command": "burrowl hook session-start" }] }],
-    "PreCompact": [{ "hooks": [{ "type": "command", "command": "burrowl hook pre-compact" }] }],
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "burrowl hook prompt" }] }]
-  }
-}
-```
-
-  **Windows 上要写完整路径**：Claude Code 在 Windows 上通过 Git Bash 运行钩子，Git Bash 按裸名 `burrowl` 找不到 `burrowl.cmd`（返回 127，钩子静默失效）。把命令写成 `D:/…/burrowl/bin/burrowl.cmd hook session-start`（`<安装根目录>/bin/burrowl.cmd`，用正斜杠），另两条同理。装好后可以在终端里试：`echo {"session_id":"t1"} | <安装根目录>\bin\burrowl.cmd hook session-start` 应打印本 agent 会话号与 `reading_open` 的提示，退出码 0。钩子在新开的 agent 会话里才生效。
-
-  其他支持钩子的 agent（Codex 等），按它自己的钩子文档把同样三条命令配到上表的三个时机。
+**Windows 上钩子命令要写完整路径** `<安装根目录>/bin/burrowl.cmd`（正斜杠）：Claude Code 用 Git Bash 运行钩子，裸名 `burrowl` 找不到，而且静默失效。Claude Code 的 `settings.json` 写法、字段或输出格式不同时的转换脚本、怎样验证，都在 [docs/AGENT_INSTALL.md](docs/AGENT_INSTALL.md) 第 5、6 步。钩子在新开的 agent 会话里才生效。
 
 ```bash
 uv run burrowl call search query=压力 limit=5 --data D:/BurrowlData2/main

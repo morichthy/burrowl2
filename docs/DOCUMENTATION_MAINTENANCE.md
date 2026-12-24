@@ -29,6 +29,7 @@
 | 改了什么 | 维护哪里 |
 |---|---|
 | 用户可见的功能、命令、安装方式、数据目录内容 | README |
+| 安装、MCP 登记、Skill 安装、说明文件、钩子的做法 | docs/AGENT_INSTALL（AI 做的步骤）、README（人看的概要）、`packaging/RELEASE_TEMPLATE.md`（发布说明）、`setup.ps1` 结尾的提示 |
 | 模块、文件、依赖、状态、不变式、数据流、已知差距 | ARCHITECTURE（新文件必须进影响表，`tests/test_docs.py` 会检查） |
 | 功能块的行为、核心流程 | docs/CORE |
 | 操作名或参数 | 运行 `uv run python tools/gen_reference.py`；检查 skills 中的工具名与说明 |

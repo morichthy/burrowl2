@@ -7,7 +7,7 @@ description: 需要查找已有原件、判断、经验或约束，并完整阅�
 
 先读同目录上一级的 RULES.md（公共规则）。
 
-> 第一次用 burrowl 时打开阅读会话（`reading_open`），之后每次调用都带 `reading_session=会话号`，压缩或恢复后先 `reading_resume`，工作集只写当前最终状态；见 [RULES](../RULES.md) 第 8 节的上下文规程。
+> 第一次用 burrowl 时打开阅读会话（`reading_open`），之后每次调用都带 `reading_session=会话号`；前文只剩摘要时先 `reading_resume`，再重新读本 Skill。新的约束、决定当时记进约定，新建计划、进度、交接类文件立即用 `context_files` 登记；某份原件是关键依据时用 `context_update(materials=[…])` 补一句用途。见 [RULES](../RULES.md) 第 8 节。
 
 ## 选择检索方式
 

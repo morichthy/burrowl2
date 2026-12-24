@@ -27,6 +27,7 @@
 
 | 文件 | 内容 |
 |---|---|
+| [AGENT_INSTALL.md](AGENT_INSTALL.md) | 把 burrowl 接入自己的步骤：MCP、Skill、说明文件、钩子、验证（`burrowl agent-setup --guide` 输出它） |
 | [../skills/RULES.md](../skills/RULES.md) | 公共规则 |
 | [../skills/burrowl-work/SKILL.md](../skills/burrowl-work/SKILL.md) | 记录工作 |
 | [../skills/burrowl-read/SKILL.md](../skills/burrowl-read/SKILL.md) | 检索与阅读 |

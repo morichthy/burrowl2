@@ -1,10 +1,10 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { call } from "../api";
-import { openPrompt, Reading, ReadingCard } from "./Reading";
+import { keepPrompt, openPrompt, Reading, ReadingCard } from "./Reading";
 
 vi.mock("../api", () => ({ call: vi.fn() }));
 
-beforeEach(() => vi.mocked(call).mockReset());
+beforeEach(() => { vi.mocked(call).mockReset(); localStorage.clear(); });
 
 const status = { files_confirmed: true, files_confirmed_at: "t", drift: 0, checked: true, last_boundary: null, pending: 1 };
 const session = {
@@ -19,30 +19,34 @@ function detail(extra: any = {}) {
     working_set: {
       version: 4, purpose: "正在写报告", tokens: 40, budget: 2000,
       items: [
-        { key: "C-1", kind: "constraint", text: "不要停泵", said: "别停泵", refs: [] },
-        { key: "L-1", kind: "lesson", text: "压力表要等 5 分钟稳定", refs: [] },
+        { key: "C-1", kind: "constraint", text: "不要停泵", said: "别停泵", refs: [], source: "said", version: 2, at: "t" },
+        { key: "L-1", kind: "lesson", text: "压力表要等 5 分钟稳定", refs: [], source: "ai", version: 4, at: "t", kept: false },
       ],
     },
     pending: [{ type: "conflict", check: "evt_c", index: 0, key: "C-1", text: "摘要里说可以停泵", at: "t" }],
     files: [{ path: "D:/w/PLAN.md", kind: "plan", note: null, active: true, snapshots: [{ sha256: "abc", at: "2026-11-13T00:00:00.000Z" }], drift: "changed" }],
     reports: [{ id: "evt_b", at: "2026-11-13T00:30:00.000Z", kind: "resume", reason: "compact", version: 3, checks: [] }],
-    stale_reads: [], history: [{ version: 4, at: "t", source: "human", changed: ["C-1"], removed: [] }], legacy_handoff: null,
-    read: [{ id: "art_r", anchors: ["p1"], times: 1, before_boundary: true }], returned: [{ id: "art_x", at: "t", read: false }],
+    history: [{ version: 4, at: "t", source: "human", changed: ["C-1"], removed: [] }], legacy_handoff: null,
+    materials: [
+      { id: "art_r", title: "巡检记录", tier: "agreement", supports: ["C-1"], cited: ["p1"], read: ["p1"], stale: ["p1"], times: 1, last_read_at: "t", uses: [{ ref: "art_r#p1", use: "出口压力" }] },
+      { id: "art_s", title: "手册", tier: "read", supports: [], cited: [], read: [], stale: [], times: 0, last_read_at: null },
+    ],
+    understandings: [], returned: [{ id: "art_x", at: "t", read: false }],
     searches: [], written: [],
     ...extra,
   };
 }
 
-it("首页卡片列出会话的目的、工作集、用量与待处理，并链到详情", async () => {
+it("首页卡片列出会话的目的、约定、用量与待处理，并链到详情", async () => {
   vi.mocked(call).mockResolvedValue([session]);
   render(<ReadingCard />);
   const link = (await screen.findByText("核对泵压")).closest("a");
   expect(link?.getAttribute("href")).toBe("#/reading/ses_A");
-  expect(screen.getByText(/工作集 3 项 · 读原件 1 · 检索 2/)).toBeTruthy();
+  expect(screen.getByText(/约定 3 项 · 读原件 1 · 检索 2/)).toBeTruthy();
   expect(screen.getByText("待处理 1")).toBeTruthy();
 });
 
-it("会话页：第一层状态灯、待处理一行一条，工作集按类型分组，第三层折叠", async () => {
+it("会话页：第一层状态灯、待处理一行一条，约定按类型分组并标出来源，材料由系统列出", async () => {
   vi.mocked(call).mockResolvedValue(detail());
   render(<Reading sessionId="ses_A" />);
   expect(await screen.findByText("文件清单已确认")).toBeTruthy();
@@ -51,7 +55,12 @@ it("会话页：第一层状态灯、待处理一行一条，工作集按类型�
   expect(screen.getByText("摘要里说可以停泵")).toBeTruthy();
   expect(screen.getByText("约束（1）")).toBeTruthy();
   expect(screen.getByText("经验教训（1）")).toBeTruthy();
-  expect(screen.getByText("依口述").getAttribute("title")).toBe("原话：别停泵");
+  expect(screen.getByText("你说的")).toBeTruthy();
+  expect(screen.getByText(/原话："别停泵"/)).toBeTruthy();
+  expect(screen.getByText("支撑约定的（1）")).toBeTruthy();
+  expect(screen.getByText("用来说明：出口压力")).toBeTruthy();
+  expect(screen.getByText("没有读取记录")).toBeTruthy();
+  expect(screen.getByText(/还没有说明它现在怎么理解/)).toBeTruthy();
   expect(screen.getByText(/压缩报告（1）/)).toBeTruthy();
   expect(screen.getByText("AI 未核对")).toBeTruthy();
   expect(screen.getByText("边界前读过")).toBeTruthy();
@@ -90,7 +99,7 @@ it("列表显示最近接上的 AI 对话标题；读不到标题时不显示", 
   expect(screen.getAllByText(/AI 对话：/)).toHaveLength(1);
 });
 
-it("人在会话页编辑、删除、新增工作集项，忽略冲突", async () => {
+it("人在会话页编辑、删除、新增约定，忽略冲突", async () => {
   vi.mocked(call).mockImplementation(async (name: string) => (name === "reading.get" ? detail() : {}));
   render(<Reading sessionId="ses_A" />);
   await screen.findByText("不要停泵");
@@ -134,4 +143,74 @@ it("上下文文件：点查看实时读，可切换到快照", async () => {
   expect(call).toHaveBeenCalledWith("reading.file", { session_id: "ses_A", path: "D:/w/PLAN.md" });
   fireEvent.change(screen.getByLabelText("版本"), { target: { value: "abc" } });
   expect(await screen.findByText("旧计划内容")).toBeTruthy();
+});
+
+it("人登记文件、处理可能漏登记的文件、撤销登记", async () => {
+  const files = [{ path: "D:/w/PLAN.md", kind: "plan", note: null, active: true, by: "human", unread: true, snapshots: [], drift: null }];
+  vi.mocked(call).mockImplementation(async (name: string) => (name === "reading.get" ? detail({ files, maybe_files: ["D:\\w\\进度.md"] }) : {}));
+  render(<Reading sessionId="ses_A" />);
+  expect(await screen.findByText("你登记的，AI 还没确认")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "登记为进度" }));
+  expect(call).toHaveBeenCalledWith("context.files_edit", { session_id: "ses_A", add: [{ path: "D:\\w\\进度.md", kind: "progress" }] });
+  fireEvent.click(screen.getByRole("button", { name: "不是，忽略" }));
+  expect(call).toHaveBeenCalledWith("context.files_edit", { session_id: "ses_A", remove: ["D:\\w\\进度.md"] });
+  fireEvent.click(screen.getByRole("button", { name: "撤销登记" }));
+  expect(call).toHaveBeenCalledWith("context.files_edit", { session_id: "ses_A", remove: ["D:/w/PLAN.md"] });
+  fireEvent.change(screen.getByLabelText("文件类型"), { target: { value: "rules" } });
+  fireEvent.change(screen.getByLabelText("文件路径"), { target: { value: '"D:\\w\\规则.md"' } });
+  fireEvent.click(screen.getByRole("button", { name: "登记文件" }));
+  expect(call).toHaveBeenCalledWith("context.files_edit", { session_id: "ses_A", add: [{ path: "D:\\w\\规则.md", kind: "rules" }] });
+});
+
+it("确认约定；突出 AI 改掉、删掉的已确认内容，以及上次看过后的变化", async () => {
+  localStorage.setItem("burrowl.reading.seen.ses_A", "4");
+  const base = detail();
+  const items = [
+    { key: "C-1", kind: "constraint", text: "可以停泵", refs: [], source: "ai", version: 5, at: "t", changed_from: { kind: "constraint", text: "不要停泵" } },
+    { key: "D-1", kind: "decision", text: "先查入口阀", refs: [], source: "ai", version: 3, at: "t", confirmed: true },
+  ];
+  const working_set = { ...base.working_set, version: 6, items, dropped: [{ key: "L-1", kind: "lesson", text: "表要等 5 分钟", version: 6, at: "t" }] };
+  vi.mocked(call).mockImplementation(async (name: string) => (name === "reading.get" ? { ...base, working_set } : {}));
+  const { unmount } = render(<Reading sessionId="ses_A" />);
+  expect(await screen.findByText("上次看过后有 2 处变化")).toBeTruthy();
+  expect(screen.getByText(/原来是：不要停泵/)).toBeTruthy();
+  expect(screen.getAllByText("新变化")).toHaveLength(1);
+  expect(screen.getByText("已确认")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "确认" }));
+  expect(call).toHaveBeenCalledWith("context.confirm", { session_id: "ses_A", key: "C-1", text: "可以停泵" });
+  fireEvent.click(screen.getByRole("button", { name: "加回来" }));
+  expect(call).toHaveBeenCalledWith("context.edit", { session_id: "ses_A", set: [{ kind: "lesson", text: "表要等 5 分钟" }] });
+  unmount();
+  localStorage.clear();
+  const first = render(<Reading sessionId="ses_A" />); // 第一次打开：没有"上次"，但删掉的仍列出
+  await screen.findByText(/AI 删掉了你确认过的/);
+  expect(screen.queryByText(/处变化/)).toBeNull();
+  first.unmount();
+  render(<Reading sessionId="ses_A" />); // 看过了：不再突出
+  await screen.findByText("先查入口阀");
+  expect(screen.queryByText(/处变化/)).toBeNull();
+});
+
+it("AI 当前的理解：默认和压缩前对照，纠正成为一条约定", async () => {
+  const understandings = [
+    { id: "evt_2", at: "2026-11-13T02:00:00.000Z", via: "check", after_boundary: "evt_b", corrections: [], body: { doing: "写报告", assumptions: "表是准的" } },
+    { id: "evt_1", at: "2026-11-13T00:10:00.000Z", via: "update", after_boundary: null, corrections: [], body: { doing: "写报告", unsure: "表准不准" } },
+  ];
+  vi.mocked(call).mockImplementation(async (name: string) => (name === "reading.get" ? detail({ understandings }) : {}));
+  render(<Reading sessionId="ses_A" />);
+  expect(await screen.findByText("表是准的")).toBeTruthy();
+  expect(screen.getByText("表准不准")).toBeTruthy();
+  expect(screen.getAllByText("不同")).toHaveLength(2);
+  fireEvent.change(screen.getByLabelText("对照哪一份"), { target: { value: "" } });
+  expect(screen.queryByText("表准不准")).toBeNull();
+  fireEvent.change(screen.getByLabelText("纠正"), { target: { value: "表没校准过" } });
+  fireEvent.click(screen.getByRole("button", { name: "纠正" }));
+  expect(call).toHaveBeenCalledWith("context.edit", { session_id: "ses_A", set: [{ kind: "constraint", text: "表没校准过", corrects: "evt_2" }] });
+});
+
+it("没写成判断或要点的教训可以复制长期留存的提示", async () => {
+  vi.mocked(call).mockResolvedValue(detail());
+  render(<Reading sessionId="ses_A" />);
+  expect(await screen.findByText(/还没写成判断或要点：L-1/)).toBeTruthy();
+  expect(keepPrompt("ses_A", detail().working_set.items.slice(1))).toContain("L-1 压力表要等 5 分钟稳定");
 });

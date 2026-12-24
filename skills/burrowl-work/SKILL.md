@@ -9,7 +9,7 @@ description: 在研究、实验或工业排查中需要留痕时使用：登记�
 
 ## 流程
 
-0. **打开阅读会话**：长任务第一次用 burrowl 时 `reading_open`，登记上下文文件，之后每次调用都带 `reading_session=会话号`；压缩或恢复后先 `reading_resume`（RULES 第 8 节的上下文规程）。
+0. **打开阅读会话**：长任务第一次用 burrowl 时 `reading_open`，登记上下文文件，之后每次调用都带 `reading_session=会话号`；前文只剩摘要时先 `reading_resume`，再重新读本 Skill（RULES 第 8 节的交互规则）。
 1. **开工前**：用 `search` 查已有的原件、判断和约束。要动的对象先 `constraints_check`。
 2. **选取有核对或复用价值的材料**：
    - 用 `artifact_register` 登记，`source_class` 按实情填写：

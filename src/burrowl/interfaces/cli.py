@@ -21,7 +21,7 @@
                                         以 AI 身份（BURROWL_ACTOR_ID=ai:…）调用时加 --reading-session ses_…
     burrowl ops                         列出操作
     burrowl hook <事件>                  agent 钩子入口（session-start / pre-compact / prompt），从标准输入读 JSON
-    burrowl agent-setup                 把阅读会话的规程写进 agent 的说明文件（设计稿 18 D-23、D-36）；
+    burrowl agent-setup                 把阅读会话的交互规则写进 agent 的说明文件（设计稿 18 D-23、D-36）；
                                         任何 agent 都可以用 --file <说明文件> --agent <客户端名>，或 --print 取文字
     burrowl skills install <目录>       把 Skill 装到 agent 客户端的 Skill 目录
     burrowl upgrade                     刷新所有装过 Skill 的目录（安装脚本切换版本后自动调用）
@@ -67,7 +67,7 @@ def init_cmd(path: Path, make_default: bool = typer.Option(True, help="登记为
     ws = _workspace(str(path))
     state = install.register_workspace(ws.root, make_default)
     _print({"data": str(ws.root), "default": state["default"],
-            "next": "接入 AI：用 burrowl mcp-config 登记 MCP，再运行 burrowl agent-setup（按提示处理你的 agent）"})
+            "next": "接入 AI：把 burrowl agent-setup --prompt 输出的那段话发给你的 AI"})
 
 
 def _run(fn):
@@ -332,7 +332,7 @@ def skills_install_cmd(target: Path):
 
 @app.command("upgrade")
 def upgrade_cmd():
-    """刷新安装记录中所有 Skill 目录，以及写过规程的 agent 说明文件。"""
+    """刷新安装记录中所有 Skill 目录，以及写过交互规则的 agent 说明文件。"""
     from . import agent_setup  # noqa: PLC0415
     _print(install.upgrade_skills())
     if files := agent_setup.refresh()["written"]:
@@ -362,15 +362,23 @@ def hook_cmd(event: str, data: str | None = DATA):
 
 @app.command("agent-setup")
 def agent_setup_cmd(print_only: bool = typer.Option(False, "--print", help="只输出那段文字，不写文件"),
+                    guide: bool = typer.Option(False, "--guide", help="输出给 AI 看的完整接入步骤，已填好本机路径"),
+                    prompt: bool = typer.Option(False, "--prompt", help="输出一段话，复制给 AI 让它自己接入"),
                     file: str | None = typer.Option(None, "--file", help="它每次都会加载的说明文件（绝对路径）"),
-                    agent: str | None = typer.Option(None, "--agent", help="配合 --file：客户端名")):
-    """把阅读会话的规程写进 agent 每次都会加载的说明文件。不带参数：写进本机认得的 agent 的用户级说明文件，
+                    agent: str | None = typer.Option(None, "--agent", help="配合 --file：客户端名"),
+                    project: bool = typer.Option(False, "--project", help=(
+                        "配合 --file：这是项目说明文件，只写一次，升级时不刷新（在 Git 仓库里的自动这样处理）"))):
+    """把阅读会话的交互规则写进 agent 每次都会加载的说明文件。不带参数：写进本机认得的 agent 的用户级说明文件，
     并说明其他 agent 怎么接；--file：写进指定的文件。只替换标记块 burrowl:begin…end，删除这一块即可移除。"""
     from . import agent_setup  # noqa: PLC0415
     if print_only:
         sys.stdout.write(agent_setup.STUB)
+    elif guide:
+        sys.stdout.write(_run(agent_setup.guide))
+    elif prompt:
+        sys.stdout.write(agent_setup.prompt() + "\n")
     elif file:
-        _print(_run(lambda: agent_setup.add_file(file, agent)))
+        _print(_run(lambda: agent_setup.add_file(file, agent, project)))
     else:
         _print(agent_setup.setup())
 

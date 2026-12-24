@@ -9,6 +9,8 @@ from burrowl.core.errors import BurrowlError
 from burrowl.interfaces import agent_setup, hooks, runtime
 from burrowl.interfaces.mcp import build_server
 from burrowl.interfaces.registry import Ctx, call
+from burrowl.services import reading_rules
+from burrowl.services.reading import estimate_tokens
 
 
 def _mcp(ws, sid=None):
@@ -45,7 +47,7 @@ def test_every_call_names_its_session_even_with_one_task(ws, pump_log):
     assert {r["error"]["code"] for r in refused} == {"SESSION_REQUIRED"}
     assert first["session_id"] != second["session_id"] and second["working_set"]["items"] == []
     view = ws.reading.get(first["session_id"])
-    assert view["read"] == view["searches"] == []
+    assert view["materials"] == view["searches"] == []
 
 
 def test_concurrent_tasks_in_one_process_do_not_mix(ws, pump_log):
@@ -73,7 +75,7 @@ def test_concurrent_tasks_in_one_process_do_not_mix(ws, pump_log):
     va, vb = ws.reading.get(a), ws.reading.get(b)
     assert [i["text"] for i in va["working_set"]["items"]] == ["不要停泵"]
     assert [i["text"] for i in vb["working_set"]["items"]] == ["停泵不超过 2 分钟"]
-    assert [r["id"] for r in va["read"]] == [pump_log["id"]] and vb["read"] == []
+    assert [r["id"] for r in va["materials"]] == [pump_log["id"]] and vb["materials"] == []
     assert [w["id"] for w in va["written"]] == [wrote["id"]] and vb["written"] == []
     assert len(va["reports"]) == 1 and vb["reports"] == []
     assert va["shared_process"] == [{"session_id": b, "title": "任务B", "may_mix": False}]
@@ -172,7 +174,7 @@ def test_resume_after_restart_records_process_once(ws, monkeypatch):
     monkeypatch.setattr(runtime, "_PROCESS_SESSION", "ses_01JC00000000000000000NEW1")  # 模拟 MCP 重启
     for reason in ("restart", "compact"):
         out = call(_mcp(ws), "reading.resume", {"session_id": sid, "reason": reason})
-        assert out["session_id"] == sid and "procedure" in out and out["rule"]
+        assert out["session_id"] == sid and out["recheck"] and out["rules"]
     view = ws.reading.get(sid)
     assert len(view["attaches"]) == 1 and len(view["reports"]) == 2
     assert [s["session_id"] for s in ws.reading.sessions()] == [sid]
@@ -184,7 +186,7 @@ def test_old_process_records_still_merge_on_read(ws, ai, pump_log):
     loose = Actor(ai.id, "ai", "ses_01JC00000000000000000NEW1")
     ws.artifacts.read(loose, pump_log["id"], None)
     ws.reading.resume(loose, ai.session_id, reason="restart")
-    assert [r["id"] for r in ws.reading.get(ai.session_id)["read"]] == [pump_log["id"]]
+    assert [r["id"] for r in ws.reading.get(ai.session_id)["materials"]] == [pump_log["id"]]
     assert ws.reading.get(loose.session_id)["session_id"] == ai.session_id
 
 
@@ -418,10 +420,10 @@ def test_prompt_hook_tracks_each_conversation(ws, ai, human):
     ask = {n: hooks.run(ws, "prompt", {"session_id": n}) for n in ("cc-1", "cc-2")}
     assert all(f'agent_session="{n}"' in text for n, text in ask.items())
     ws.reading.get_working_set(ai, 0, "cc-1")
-    assert hooks.run(ws, "prompt", {"session_id": "cc-1"}) == ""
+    assert "context_get" not in hooks.run(ws, "prompt", {"session_id": "cc-1"})
     assert "context_get" in hooks.run(ws, "prompt", {"session_id": "cc-2"})
     ws.reading.get_working_set(ai, 0, "cc-2")
-    assert hooks.run(ws, "prompt", {"session_id": "cc-2"}) == ""
+    assert "context_get" not in hooks.run(ws, "prompt", {"session_id": "cc-2"})
 
 
 def test_mcp_result_carries_notice_only_when_human_changed(ws, human):
@@ -498,14 +500,14 @@ def test_resume_lists_stale_reads_and_check_feeds_pending(ws, ai, human, pump_lo
     ws.reading.open(ai, purpose="核对泵压")
     read = call(ctx, "artifact.read", {"artifact_id": pump_log["id"]})
     out = ws.reading.resume(ai, reason="compact")
-    stale = out["stale_reads"]
-    assert [s["artifact_id"] for s in stale] == [pump_log["id"]] and stale[0]["anchors"]
+    stale = out["materials"]["items"]
+    assert [s["id"] for s in stale] == [pump_log["id"]] and stale[0]["anchors"] and stale[0]["stale"]
 
     j = call(ctx, "judgment.write", {"kind": "conclusion", "text": "2号泵出口压力 0.82 MPa",
                                      "cites": read["cite_as"][:1]})
     assert any(w.startswith("STALE_READ_CITATION") for w in j["warnings"])
     view = ws.reading.get(ai.session_id)
-    assert view["status"]["checked"] is False and view["read"][0]["before_boundary"]
+    assert view["status"]["checked"] is False and view["materials"][0]["stale"]
 
     check = ws.reading.check(ai, conflicts=[{"key": "C-1", "text": "摘要里说可以停泵，工作集说不行"}],
                              files_confirmed=True)
@@ -516,7 +518,7 @@ def test_resume_lists_stale_reads_and_check_feeds_pending(ws, ai, human, pump_lo
     assert ws.reading.get(ai.session_id)["pending"] == []
 
     call(ctx, "artifact.read", {"artifact_id": pump_log["id"]})  # 边界后重读，不再算"边界前读过"
-    assert ws.reading.stale_reads(ai.session_id) == []
+    assert ws.reading.get(ai.session_id)["materials"][0]["stale"] == []
     j2 = call(ctx, "judgment.write", {"kind": "conclusion", "text": "2号泵出口压力波动 ±0.05 MPa",
                                       "cites": read["cite_as"][:1]})
     assert not any(w.startswith("STALE_READ_CITATION") for w in j2["warnings"])
@@ -550,16 +552,16 @@ def test_hooks_session_start_pre_compact_and_prompt(ws, ai, human):
     assert hooks.run(ws, "pre-compact", {"session_id": "cc-1", "trigger": "auto"}) == ""
     assert ws.reading.state(ai.session_id)["boundaries"][-1]["kind"] == "compact"
     text = hooks.run(ws, "session-start", {"session_id": "cc-1", "source": "compact"})
-    assert ai.session_id in text and "reading_resume" in text and "C-1 不停泵" in text
+    assert ai.session_id in text and "不必再调用" in text and "C-1 不停泵" in text
     assert "forked_from" in hooks.run(ws, "session-start", {"session_id": "cc-1", "source": "fork"})
-    assert hooks.run(ws, "prompt", {"session_id": "cc-1"}) == ""
+    assert hooks.run(ws, "prompt", {"session_id": "cc-1"}) == ""  # 平时什么都不带
     ws.reading.update(human, set=[{"key": "C-1", "text": "可以停泵"}], session_id=ai.session_id)
     assert "context_get" in hooks.run(ws, "prompt", {"session_id": "cc-1"})
     assert hooks.run(ws, "prompt", {"session_id": "unknown"}) == ""
 
 
 def test_agent_setup_writes_marked_block_once(agent_home):
-    assert agent_setup.ensure("claude-code")["manual"]  # 认得，但用户目录不存在
+    assert not agent_setup.ensure("claude-code")["known"]  # 认得，但用户目录不存在
     (agent_home / ".claude").mkdir()
     target = agent_home / ".claude" / "CLAUDE.md"
     target.write_text("# 我的规则\n", encoding="utf-8")
@@ -587,12 +589,12 @@ def test_only_the_calling_agents_file_is_touched(ws, agent_home):
         (agent_home / folder).mkdir()
     files = [agent_home / ".claude" / "CLAUDE.md", agent_home / ".codex" / "AGENTS.md"]
 
-    def opened(client):
+    def opened(client, **args):
         async def run():
             from mcp.client import Client
             from mcp.types import Implementation
             async with Client(build_server(ws), client_info=Implementation(name=client, version="1")) as c:
-                return json.loads((await c.call_tool("reading_open", {"purpose": "x"})).content[0].text)
+                return json.loads((await c.call_tool("reading_open", {"purpose": "x", **args})).content[0].text)
         return asyncio.run(run())
 
     for client in ("some-agent", "claude-ai"):  # 桌面版也不读 Claude Code 的说明文件
@@ -604,7 +606,8 @@ def test_only_the_calling_agents_file_is_touched(ws, agent_home):
 
     mine = agent_home / "some-agent-rules.md"
     agent_setup.add_file(str(mine), "some-agent")
-    assert agent_setup.BEGIN in mine.read_text(encoding="utf-8") and "notice" not in opened("some-agent")
+    assert agent_setup.BEGIN in mine.read_text(encoding="utf-8")
+    assert "notice" not in opened("some-agent", rules_version=str(reading_rules.VERSION))
     mine.write_text(mine.read_text(encoding="utf-8").replace("reading_resume", "旧文字", 1), encoding="utf-8")
     assert agent_setup.refresh()["written"][0]["action"] == "updated"  # 升级时一起刷新
     mine.write_text("用户删掉了", encoding="utf-8")
@@ -632,4 +635,251 @@ def test_agent_without_hooks_or_files_can_still_do_everything(ws, agent_home):
 
     sid, back, fork = _tools(ws, script)
     assert back["working_set"]["items"][0]["text"] == fork["working_set"]["items"][0]["text"] == "不停泵"
-    assert back["procedure"] and fork["session_id"] != sid
+    assert back["recheck"] and fork["session_id"] != sid
+
+
+# ---------- H 约定、材料、当前的理解（AC-17 至 AC-23） ----------
+def test_full_content_only_when_opening_resuming_or_compacted(ws, human, agent_home, pump_log):
+    """打开、接回各给一次完整内容，其余调用什么都不带；人改了约定时一直通知到拉取（AC-21）。"""
+    async def script(t):
+        opened = await t("reading_open", purpose="核对泵压")
+        sid = opened["session_id"]
+        assert opened["rules"] == reading_rules.FULL and "重新读对应的 Skill" in opened["rules"]
+        await t("context_update", set=[{"kind": "constraint", "text": "不停泵"}], reading_session=sid)
+        plain = [await t("search", query="泵", reading_session=sid) for _ in range(12)]
+        assert not any({"card", "notice", "rules"} & set(p) for p in plain)
+        ws.reading.update(human, set=[{"key": "C-1", "text": "可以短暂停泵"}], session_id=sid)
+        for _ in range(2):
+            assert "context_get" in (await t("search", query="泵", reading_session=sid))["notice"]
+        await t("context_get", since_version=1, reading_session=sid)
+        assert "notice" not in await t("search", query="泵", reading_session=sid)
+        return await t("reading_resume", session_id=sid, reason="compact")
+
+    back = _tools(ws, script)
+    assert back["rules"] == reading_rules.FULL and back["recheck"] == list(reading_rules.RECHECK)
+    assert back["working_set"]["items"][0] == {"key": "C-1", "kind": "constraint", "text": "可以短暂停泵",
+                                               "confirmed": True}
+
+
+def test_compaction_hook_returns_everything_and_marks_boundary_once(ws, ai, human, pump_log):
+    ws.reading.open(ai, purpose="核对泵压", agent_session="cc-1")
+    ws.reading.update(ai, set=[{"kind": "constraint", "text": "不停泵"}])
+    ws.artifacts.read(ai, pump_log["id"], None)
+    ws.reading.update(human, set=[{"key": "C-1", "text": "可以停泵"}], session_id=ai.session_id)
+    start = {"session_id": "cc-1", "source": "compact"}
+    text = hooks.run(ws, "session-start", start)  # 没装 pre-compact：由它补记边界
+    for part in (*reading_rules.RECHECK, reading_rules.FULL.strip(), "C-1 可以停泵（用户确认过）", pump_log["id"],
+                 "压缩前读的"):
+        assert part in text
+    assert hooks.run(ws, "prompt", {"session_id": "cc-1"}) == ""  # 已经看到人的改动，不再提示
+    assert len(ws.reading.state(ai.session_id)["boundaries"]) == 1
+    hooks.run(ws, "session-start", start)  # 之后没有活动，不重复记
+    assert len(ws.reading.state(ai.session_id)["boundaries"]) == 1
+    assert ws.reading.get(ai.session_id)["status"]["checked"] is False
+    ws.reading.check(ai)
+    hooks.run(ws, "pre-compact", start)
+    hooks.run(ws, "session-start", start)
+    assert len(ws.reading.state(ai.session_id)["boundaries"]) == 2
+
+
+def test_loaded_content_stays_bounded(ws, ai):
+    """约定写满预算、材料很多时，放回的内容仍有上限（钩子输出太长会被有的客户端截断）。"""
+    ws.reading.open(ai, purpose="x", agent_session="cc-1")
+    ws.reading.update(ai, set=[{"kind": "constraint", "text": f"第{i}条" + "长" * 190} for i in range(10)])
+    for i in range(15):
+        art = ws.artifacts.register(ai, kind="log", source_class="local", text=f"第 {i} 份\n\n" * 9, title=f"第{i}份" * 30)
+        ws.artifacts.read(ai, art["id"], None)
+    text = hooks.run(ws, "session-start", {"session_id": "cc-1", "source": "compact"})
+    assert "另有 5 份" in text and len(text) < 9000
+    assert estimate_tokens(reading_rules.FULL) < 1700
+
+
+def test_human_registers_files(ws, ai, human, tmp_path):
+    ws.reading.open(ai, purpose="核对泵压")
+    sid, http = ai.session_id, _http(ws, human)
+    plan, handoff = tmp_path / "PLAN.md", tmp_path / "handoff.md"
+    with pytest.raises(BurrowlError) as e:  # 填错路径要当场知道
+        call(http, "context.files_edit", {"session_id": sid, "add": [{"path": str(plan), "kind": "plan"}]})
+    assert e.value.code == "NOT_FOUND"
+    plan.write_text("# 计划", encoding="utf-8")
+    with pytest.raises(BurrowlError) as e:  # AI 用自己的 context.files
+        call(_mcp(ws, sid), "context.files_edit", {"session_id": sid, "add": [{"path": str(plan), "kind": "plan"}]})
+    assert e.value.code == "FORBIDDEN"
+    call(http, "context.files_edit", {"session_id": sid, "add": [{"path": str(plan), "kind": "plan"}]})
+    view = ws.reading.get(sid)
+    assert view["files"][0]["by"] == "human" and view["files"][0]["unread"] and not view["status"]["files_confirmed"]
+    assert ws.reading.resume(ai)["files"] == [{"path": str(plan), "kind": "plan", "by": "human", "unread": True}]
+    ws.reading.files(ai, confirm=True)
+    assert ws.reading.get(sid)["status"]["files_confirmed"]
+    plan.write_text("# 计划改了", encoding="utf-8")
+    assert not ws.reading.get(sid)["status"]["files_confirmed"]  # 有变化就不能显示"已确认"
+    ws.reading.check(ai, files_confirmed=True)  # 核对时一并确认
+    assert ws.reading.get(sid)["status"]["files_confirmed"]
+
+    handoff.write_text("# 交接", encoding="utf-8")
+    assert call(http, "reading.get", {"session_id": sid})["maybe_files"] == [str(handoff)]
+    assert "maybe_files" not in call(_mcp(ws, sid), "reading.get", {})  # 只给人看
+    call(http, "context.files_edit", {"session_id": sid, "remove": [str(handoff)]})  # 其实不用：不再列出
+    assert ws.reading.get(sid)["maybe_files"] == []
+    call(http, "context.files_edit", {"session_id": sid, "remove": [str(plan)]})
+    assert not any(f["active"] for f in ws.reading.get(sid)["files"])
+
+
+def test_source_and_confirmation_of_agreements(ws, ai, human):
+    """来源与确认（AC-18）：AI 改写、删除人确认过的项都要让人看到；AI 不能确认。"""
+    ws.reading.open(ai, purpose="x")
+    sid, http = ai.session_id, _http(ws, human)
+    ws.reading.update(ai, set=[{"kind": "constraint", "text": "不停泵", "said": "别停泵"},
+                               {"kind": "decision", "text": "先查入口阀"}])
+    call(http, "context.edit", {"session_id": sid, "set": [{"kind": "lesson", "text": "表要等 5 分钟"}]})
+    ws.reading.get_working_set(ai)
+
+    def items():
+        return {i["key"]: i for i in ws.reading.get(sid)["working_set"]["items"]}
+
+    assert {k: (i["source"], i.get("confirmed", False)) for k, i in items().items()} == {
+        "C-1": ("said", False), "D-1": ("ai", False), "L-1": ("human", True)}
+    with pytest.raises(BurrowlError) as e:
+        call(_mcp(ws, sid), "context.confirm", {"session_id": sid, "key": "D-1", "text": "先查入口阀"})
+    assert e.value.code == "FORBIDDEN"
+    with pytest.raises(BurrowlError) as e:  # 页面上看到的已经不是现在的内容
+        call(http, "context.confirm", {"session_id": sid, "key": "D-1", "text": "旧的"})
+    assert e.value.code == "CONFLICT"
+    before = ws.reading.get(sid)["working_set"]["version"]
+    call(http, "context.confirm", {"session_id": sid, "key": "D-1", "text": "先查入口阀"})
+    assert items()["D-1"]["confirmed"] and ws.reading.get(sid)["working_set"]["version"] == before
+    assert ws.reading.notice(ai) is None  # 确认不打扰 AI
+
+    ws.reading.update(ai, set=[{"key": "D-1", "text": "先查出口阀"}], remove=["L-1"])
+    changed = items()["D-1"]
+    assert not changed.get("confirmed") and changed["changed_from"]["text"] == "先查入口阀"
+    assert [d["key"] for d in ws.reading.get(sid)["working_set"]["dropped"]] == ["L-1"]
+    ws.reading.update(ai, set=[{"key": "D-1", "text": "先查入口阀"}])  # 改回去就仍是确认过的
+    assert items()["D-1"]["confirmed"]
+
+    fork = ws.reading.open(ai, forked_from=sid)
+    copied = {i["key"]: i for i in ws.reading.get(fork["session_id"])["working_set"]["items"]}
+    assert copied["D-1"]["confirmed"] and copied["C-1"]["source"] == "said"
+
+
+def test_lessons_without_judgment_are_listed_for_keeping(ws, ai, human, pump_log):
+    ws.reading.open(ai, purpose="x")
+    j = ws.judgments.write(ai, kind="conclusion", text="表要等 5 分钟稳定", cites=[f"{pump_log['id']}#seg-0"])
+    ws.reading.update(ai, set=[{"kind": "lesson", "text": "写成判断了", "refs": [j["id"]]},
+                               {"kind": "lesson", "text": "只有原件", "refs": [pump_log["id"]]}])
+    assert [i["kept"] for i in ws.reading.get(ai.session_id)["working_set"]["items"]] == [True, False]
+
+
+def test_materials_are_computed_and_ordered(ws, ai, human, pump_log):
+    """材料索引（AC-19）：支撑约定的在前，其次判断引用过的，再是只读过的；AI 只补用途。"""
+    def art(title):
+        return ws.artifacts.register(human, kind="log", source_class="local", text=f"{title} 的内容", title=title)["id"]
+
+    only_read, cited, backing = art("只读过"), art("被引用"), art("支撑约定")
+    ws.reading.open(ai, purpose="x")
+    ctx = _mcp(ws, ai.session_id)
+    ctx = Ctx(ws=ws, actor=ai, channel="mcp")
+    for a in (backing, cited, only_read):
+        call(ctx, "artifact.read", {"artifact_id": a})
+    j = call(ctx, "judgment.write", {"kind": "conclusion", "text": "入口阀开度 60%", "cites": [f"{cited}#seg-0"]})
+    ws.reading.update(ai, set=[{"kind": "constraint", "text": "不停泵", "refs": [backing]}])
+    version = ws.reading.state(ai.session_id)["version"]
+    ws.reading.update(ai, materials=[{"ref": f"{cited}#seg-0", "use": "阀门开度的来源"}])
+    assert ws.reading.state(ai.session_id)["version"] == version  # 补用途不动约定的版本
+    call(ctx, "search", {"query": "只读过"})
+    call(ctx, "search", {"query": "zzz不存在的词"})
+    brief = ws.reading.resume(ai, reason="compact")["materials"]
+    assert [m["id"] for m in brief["items"]] == [backing, cited, only_read]
+    assert brief["items"][0]["supports"] == ["C-1"] and brief["items"][1]["supports"] == [j["id"]]
+    assert brief["items"][1]["use"] == "阀门开度的来源" and brief["items"][1]["anchors"] == ["seg-0"]
+    assert all(m["stale"] for m in brief["items"])
+    assert "只读过" in brief["searched"] and "zzz不存在的词" in brief["not_found_then"]
+    call(ctx, "artifact.read", {"artifact_id": cited})
+    assert [bool(m["stale"]) for m in ws.reading.get(ai.session_id)["materials"]] == [True, False, True]
+    with pytest.raises(BurrowlError):
+        ws.reading.update(ai, materials=[{"ref": "art_01JC0000000000000000000009", "use": "x"}])
+
+
+def test_understanding_is_for_humans_only(ws, ai, human):
+    """AI 当前的理解（AC-20）：人能看、能对照、能纠正；AI 经任何 MCP 工具都读不回来，只收到纠正。"""
+    secret = "正在比对出口压力QX7"
+
+    async def script(t):
+        sid = (await t("reading_open", purpose="核对泵压"))["session_id"]
+        long = await t("context_check", understanding={"doing": "长" * 601}, reading_session=sid)
+        assert long["error"]["code"] == "INVALID_ARGUMENT"
+        await t("context_update", understanding={"doing": secret + "一"}, reading_session=sid)
+        await t("reading_resume", session_id=sid, reason="compact")
+        check = await t("context_check", reading_session=sid, understanding={
+            "doing": secret + "二", "assumptions": ["表是准的", "阀没动"], "unsure": ""})
+        ids = [e["id"] for e in await t("session_events", session_id=sid)]
+        out = [await t("reading_get", session_id=sid), await t("session_events", session_id=sid),
+               await t("context_get", reading_session=sid), await t("reading_resume", session_id=sid),
+               await t("reading_open", forked_from=sid), await t("reading_list"),
+               await t("activity_recent", reading_session=sid),
+               await t("search", query=secret, include_log=True, reading_session=sid)]
+        for i in ids:
+            out += [await t("entry_get", id=i, reading_session=sid),
+                    await t("entry_expand", id=i, reading_session=sid)]
+        assert not any("error" in o for o in out if isinstance(o, dict)), [o for o in out if "error" in o]
+        # 检索词本身会原样出现在检索记录里，去掉后不应再有
+        assert not any(secret + n in json.dumps(o, ensure_ascii=False) for o in out for n in "一二")
+        return sid, check["id"]
+
+    sid, check = _tools(ws, script)
+    seen = call(_http(ws, human), "reading.get", {"session_id": sid})["understandings"]
+    assert [u["body"]["doing"][-1] for u in seen] == ["二", "一"]
+    assert seen[0]["id"] == check and seen[0]["body"]["assumptions"] == "表是准的\n阀没动" and "unsure" not in seen[0]["body"]
+    assert seen[0]["after_boundary"] and not seen[1]["after_boundary"]
+
+    fix = {"kind": "constraint", "text": "表没校准过，不能当准的用", "corrects": check}
+    call(_http(ws, human), "context.edit", {"session_id": sid, "set": [fix]})
+    view = call(_http(ws, human), "reading.get", {"session_id": sid})
+    assert view["understandings"][0]["corrections"] == ["C-1"] and view["working_set"]["items"][0]["confirmed"]
+    mcp = _mcp(ws, sid)
+    assert "context_get" in ws.reading.notice(mcp.actor)
+    assert call(mcp, "context.get", {"since_version": 0})["changed"][0]["text"] == fix["text"]
+    with pytest.raises(BurrowlError):
+        call(_http(ws, human), "context.edit", {"session_id": sid, "set": [{**fix, "corrects": "evt_x"}]})
+
+
+def test_rules_are_the_same_everywhere(ws):
+    """交互规则各处一致（AC-23）；工具说明里有接回的要求。"""
+    from burrowl.interfaces.mcp import INSTRUCTIONS
+
+    for rule in (*reading_rules.SHORT, reading_rules.POINTER):
+        assert rule in INSTRUCTIONS and rule in agent_setup.STUB
+    assert "@@" not in INSTRUCTIONS
+
+    async def run():
+        from mcp.client import Client
+        async with Client(build_server(ws)) as client:
+            return {t.name: t.description for t in (await client.list_tools()).tools}
+
+    noted = {n for n, d in asyncio.run(run()).items() if reading_rules.TOOL_NOTE in d}
+    assert noted == {"reading_open", "reading_resume", "search", "artifact_read", "context_update"}
+
+
+def test_rules_version_and_project_files(agent_home, tmp_path):
+    """短规则有没有加载由 AI 报告（AC-22）；项目说明文件只写一次，不登记、不刷新。"""
+    now = str(reading_rules.VERSION)
+    assert f"rules_version={now}" in agent_setup.STUB
+
+    def told(version=None):
+        return agent_setup.notice(agent_setup.ensure("some-agent"), version)
+
+    assert "没有出现在你的上下文里" in told() and "是旧版" in told("0") and told(now) is None and told(f"v{now}") is None
+    assert now not in told("0").split("征得用户同意")[0]  # 不把版本号告诉它，否则它会照填
+
+    (tmp_path / ".git").mkdir()
+    project = tmp_path / "AGENTS.md"
+    out = agent_setup.add_file(str(project), "some-agent")
+    assert out["project"] and "影响同事" in out["note"]
+    old = project.read_text(encoding="utf-8").replace("reading_resume", "旧文字", 1)
+    project.write_text(old, encoding="utf-8")
+    agent_setup.refresh()
+    agent_setup.setup()
+    assert told() and project.read_text(encoding="utf-8") == old  # 别的项目没写过也会提示；旧块不自动刷新
+    loose = agent_home / "rules.md"
+    assert agent_setup.add_file(str(loose), "x", project=True)["project"]
+    assert agent_setup.refresh() == {"written": [], "present": [], "removed": []}

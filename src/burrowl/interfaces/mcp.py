@@ -22,6 +22,7 @@ from mcp.server.mcpserver.utilities.types import Image
 from pydantic import Field
 
 from ..core.errors import BurrowlError
+from ..services import reading_rules
 from ..services.workspace import Workspace
 from . import runtime
 from .pool import WorkspacePool
@@ -32,17 +33,12 @@ INSTRUCTIONS = """burrowl 是 AI 原生的研发记录与记忆工作区，内�
 原件（原文如实，可作依据）、判断（当时谁依据什么认为了什么，可作依据）、框架（实体页、综合页、关系图，可再生，永远不能作依据）。
 - 日常工程、科研及其他重要或经常性工作，只收录有核对、决策或复用价值的材料、实际过程和判断。
   例行操作和临时对话留在运行记录。
-- 阅读会话（一个 agent 任务会话对应一个）：第一次用 burrowl 时调用 reading_open（写目的），用 context_files 登记你
-  实际在用的上下文文件（规则、记忆、计划、进度、交接、对话记录，绝对路径）并确认，把会话号记进任务列表或进度文件。
-  之后每次调用都带 reading_session=你的会话号：几个任务可能共用一个 MCP 连接，不带就返回 SESSION_REQUIRED
-  （没有执行）。只用自己的会话号，不要用别的任务的；子 agent 做同一任务时用同一个号，独立任务自己 reading_open。
-  这个对话如果是从别的对话分叉（fork / branch）出来的，上下文里的会话号属于原对话：先
-  reading_open(forked_from=那个会话号) 开自己的。
-  工作集（context_update）只写当前最终状态：目标、约束（含用户口述的，said 填原话）、决定、经验教训、认知。
-  上下文被压缩、会话恢复或 MCP 重启后先调用 reading_resume(session_id, reason)，按返回的规程核对，用 context_check
-  提交；工作集与你的记忆冲突时以工作集为准。结果里出现 notice 说明人改了工作集，用 context_get 拉取；
-  改工作集时带 base_version=你手上的版本；你没看到的改动碰到同一项时返回 WORKING_SET_CHANGED（没有执行）。
-  这些都是过程内容，不能作为依据；人在工作台的"阅读会话"里看和维护。
+- 阅读会话（一个 agent 任务会话对应一个）的交互规则，全程有效：
+@@SHORT@@
+  reading_open / reading_resume 会返回完整的交互规则、约定、材料索引。不带会话号返回 SESSION_REQUIRED（没有执行）；
+  子 agent 做同一任务时用同一个号。结果里出现 notice 说明用户改了约定，用 context_get 拉取。
+  @@POINTER@@
+  这些都是过程内容，不能作为依据；人在工作台的"阅读会话"里看、确认和维护。
 - 巡检会话不能写判断。巡检员交发现，复核员可附依据提出修改意见，由人确认写入。
 - 对设备或对象动手前先调用 constraints_check；值得留存的操作与测量用 capture_log 记录，条件只记当下能确定的；
   用到的文件写 inputs，产出的文件登记时用 produced_by 指向这条日志。
@@ -95,6 +91,8 @@ INSTRUCTIONS = """burrowl 是 AI 原生的研发记录与记忆工作区，内�
 """
 
 
+INSTRUCTIONS = INSTRUCTIONS.replace("@@SHORT@@", "\n".join(f"  {n}) {r}" for n, r in enumerate(reading_rules.SHORT, 1))
+                                    ).replace("@@POINTER@@", reading_rules.POINTER)
 NOTICE_SKIP = ("reading.open", "reading.resume", "context.get")
 SESSION_DESC = "你的阅读会话号（reading_open / reading_resume 返回的 ses_…）"
 
@@ -160,7 +158,7 @@ def _tool(pool: WorkspacePool, spec: OpSpec):
         ctx = Ctx(ws=ws, actor=actor_for("mcp", session_id=sid), channel="mcp", client=client)
         result = call(ctx, spec.name, kwargs)
         if isinstance(result, dict) and spec.name not in NOTICE_SKIP:
-            # 设计稿 18 D-21：人改了工作集、AI 还没拉取时带一行提示（事件触发，不是每次都带）
+            # 设计稿 18 D-21：人改了约定、AI 还没拉取时带一行提示（事件触发，不是每次都带）
             with ctx.ws.lock:
                 notice = ctx.ws.reading.notice(ctx.actor)
             if notice:
@@ -182,15 +180,20 @@ def _tool(pool: WorkspacePool, spec: OpSpec):
     tool.__signature__ = inspect.Signature(params, return_annotation=str)
     tool.__annotations__ = {p.name: p.annotation for p in params} | {"return": str}
     tool.__name__ = spec.tool_name
-    tool.__doc__ = spec.summary
+    tool.__doc__ = describe(spec)
     return tool
+
+
+def describe(spec: OpSpec) -> str:
+    """工具说明；几个关键工具加一句"先接回"：多数客户端一直把工具说明提供给 AI，压缩后也在（设计稿 18 D-60）。"""
+    return spec.summary + (" " + reading_rules.TOOL_NOTE if spec.name in reading_rules.NOTED_TOOLS else "")
 
 
 def build_server(target: Workspace | WorkspacePool) -> MCPServer:
     pool = WorkspacePool.of(target)
     server = MCPServer(name="burrowl", instructions=INSTRUCTIONS)
     for spec in visible_ops():
-        server.add_tool(_tool(pool, spec), name=spec.tool_name, description=spec.summary, structured_output=False)
+        server.add_tool(_tool(pool, spec), name=spec.tool_name, description=describe(spec), structured_output=False)
         registered = server._tool_manager.get_tool(spec.tool_name)  # noqa: SLF001 - SDK 没有替换校验的公开入口
         registered.context_kwarg = CONTEXT_ARG
         meta = registered.fn_metadata

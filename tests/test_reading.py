@@ -26,7 +26,7 @@ def test_reading_view_collects_reads_hits_and_written(ws, ai, pump_log):
 
     view = call(ctx, "reading.get", {})
     assert view["purpose"] == "核对泵压"
-    assert [r["id"] for r in view["read"]] == [pump_log["id"]]
+    assert [r["id"] for r in view["materials"] if r["times"]] == [pump_log["id"]]
     assert any(h["id"] == pump_log["id"] and h["read"] for h in view["returned"])
     assert [w["id"] for w in view["written"]] == [j["id"]]
     assert view["working_set"]["items"][0]["refs"] == [j["id"]]
@@ -36,7 +36,7 @@ def test_returned_but_not_read_is_distinguished(ws, ai, pump_log):
     ctx = _ctx(ws, ai)
     call(ctx, "search", {"query": "2号泵"})
     view = call(ctx, "reading.get", {})
-    assert view["read"] == []
+    assert view["materials"] == []
     assert view["returned"] and not any(h["read"] for h in view["returned"])
 
 

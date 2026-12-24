@@ -181,7 +181,8 @@ def unregister_workspace(key: str) -> dict:
 
 
 def mcp_config(root: Path | None = None, name: str | None = None) -> dict:
-    """标准的 MCP stdio 服务配置。root 给出时固定连这个目录（登记名默认 burrowl-<名称>），否则跟着默认目录。"""
+    """标准的 MCP stdio 服务配置。root 给出时固定连这个目录（登记名默认 burrowl-<名称>），否则跟着默认目录。
+    PYTHONSAFEPATH：客户端常在用户的项目目录里启动它，那里的 mcp.py、json.py 等不能被当成模块加载。"""
     args = ["-m", "burrowl.interfaces.cli", "mcp"]
     key = name or "burrowl"
     if root is not None:
@@ -189,7 +190,7 @@ def mcp_config(root: Path | None = None, name: str | None = None) -> dict:
         args += ["--data", str(root)]
         key = name or f"burrowl-{name_of(root) or root.name}"
     return {"mcpServers": {key: {"command": sys.executable, "args": args,
-                                 "env": {"PYTHONUTF8": "1", "PYTHONNOUSERSITE": "1"}}}}
+                                 "env": {"PYTHONUTF8": "1", "PYTHONNOUSERSITE": "1", "PYTHONSAFEPATH": "1"}}}}
 
 
 def switch_workspace(old: Path, new: Path, name: str | None = None) -> dict:

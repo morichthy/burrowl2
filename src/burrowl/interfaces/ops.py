@@ -790,17 +790,19 @@ def reading_open(ctx: Ctx,
                                                                    "第一次写的会成为工作台里的会话标题，之后只有人能改标题")] = None,
                  agent: Annotated[str | None, Field(description="你是哪个 agent；不填时用 MCP 客户端报的名字")] = None,
                  agent_session: Annotated[str | None, Field(description="agent 自己的会话号（钩子或运行环境告诉你时填，用于对应）")] = None,
-                 forked_from: Annotated[str | None, Field(description="从已有阅读会话分叉出来时填原会话号（ses_…）：复制它当时的工作集")] = None,
-                 agent_title: Annotated[str | None, Field(description="这个对话在 agent 里的标题（知道时填，人在工作台用它认出这个对话）")] = None) -> dict:
+                 forked_from: Annotated[str | None, Field(description="从已有阅读会话分叉出来时填原会话号（ses_…）：复制它当时的约定")] = None,
+                 agent_title: Annotated[str | None, Field(description="这个对话在 agent 里的标题（知道时填，人在工作台用它认出这个对话）")] = None,
+                 rules_version: Annotated[str | None, Field(description=(
+                     "你的说明文件或系统提示词里 burrowl 标记块写的交互规则版本号；没看到标记块就不填"))] = None) -> dict:
     """打开阅读会话（设计稿 18）：一个 agent 任务会话对应一个阅读会话，第一次用 burrowl 时调用。返回会话号（请记进你的
-    任务列表或进度文件）、工作集、文件清单与常见的上下文文件位置；之后每次调用都带 reading_session=这个会话号。
+    任务列表或进度文件）、约定、文件清单与常见的上下文文件位置；之后每次调用都带 reading_session=这个会话号。
     压缩、恢复或 MCP 重启后用 reading_resume 接回。"""
     from . import agent_setup  # noqa: PLC0415
     ctx.ws.inspection.guard_original_write(ctx.actor)
     out = ctx.ws.reading.open(ctx.actor, purpose=purpose, agent=agent or ctx.client, agent_session=agent_session,
                               forked_from=forked_from, agent_title=agent_title, **_process(ctx))
-    if ctx.channel == "mcp":
-        if text := agent_setup.notice(agent_setup.ensure(ctx.client or agent)):  # D-23：说明文件里的固定文字，缺了就补写并提示
+    if ctx.channel == "mcp":  # D-23、D-62：短规则没写进说明文件，或 AI 没看到、看到的是旧版，就说明怎么写
+        if text := agent_setup.notice(agent_setup.ensure(ctx.client or agent), rules_version):
             out["notice"] = text
     return out
 
@@ -812,37 +814,47 @@ def reading_resume(ctx: Ctx,
                        description="compact 上下文被压缩 / resume 会话恢复 / restart MCP 重启 / unknown")] = "unknown",
                    agent_session: Annotated[str | None, Field(description="agent 自己的会话号（钩子或运行环境告诉你时填，用于对应）")] = None,
                    agent_title: Annotated[str | None, Field(description="这个对话在 agent 里的标题（知道时填，人在工作台用它认出这个对话）")] = None) -> dict:
-    """压缩、恢复或 MCP 重启之后接回阅读会话：记一条上下文边界，返回完整工作集（与你的记忆冲突时以它为准）、
-    文件清单及变化、边界前读过之后没再读的原件段落（stale_reads）与核对规程；核对后用 context_check 提交。"""
+    """压缩、恢复或 MCP 重启之后接回阅读会话：记一条上下文边界，返回完整的交互规则、约定（与你的摘要冲突时以它为准）、
+    材料索引、文件清单及变化，以及接回后的核对步骤（recheck）；核对后用 context_check 提交。"""
     out = ctx.ws.reading.resume(ctx.actor, session_id, reason=reason, agent_session=agent_session,
                                 agent_title=agent_title, **_process(ctx))
     return out
+
+
+UNDERSTANDING_DESC = ("你当前的理解 {doing 在做什么, progress 做到哪, assumptions 依据哪些假设, unsure 哪里没把握}，"
+                      "合计 ≤600 字。只给用户看和纠正，不会回到你的上下文")
 
 
 @op("context.update", effect="write")
 def context_update(ctx: Ctx,
                    set: Annotated[list[dict] | None, Field(  # noqa: A002
                        description="新增或改写的项 [{key?, kind, text, refs?, said?}]：带 key（如 C-3）改写那一项，不带是新增；"
-                                   "kind 取 goal 目标 / constraint 约束 / decision 决定 / lesson 经验教训 / finding 认知；"
+                                   "kind 取 goal 任务级目标 / constraint 约束 / decision 决定（带理由）/ lesson 经验教训；"
                                    "text ≤300 字，写当前最终状态（修正就改写，不写\"原来…后来…\"）；refs 填依据的条目 ID；"
                                    "said 填用户在对话里的原话（口述的约束或修改）")] = None,
                    remove: Annotated[list[str] | None, Field(description="删除的项（已完成的目标、不再适用的约束……），填 key")] = None,
                    purpose: Annotated[str | None, Field(description="改写目的")] = None,
                    base_version: Annotated[int | None, Field(ge=0, description=(
-                       "你手上的工作集版本（上次 open / resume / context_get / context_update 返回的 version）；"
-                       "改写、删除已有项时请带上：之后有人或另一个对话改过同一项就拒绝，不会互相覆盖"))] = None) -> dict:
-    """改工作集（设计稿 18）：工作集只写现在是什么——目标、约束、决定、经验教训、认知，每项只保留最新状态；
-    错误有复用价值时提炼成 lesson。工作集会在压缩后被重新加载，保持简洁（有预算，超出时提示）。"""
+                       "你手上的约定版本（上次 open / resume / context_get / context_update 返回的 version）；"
+                       "改写、删除已有项时请带上：之后有人或另一个对话改过同一项就拒绝，不会互相覆盖"))] = None,
+                   materials: Annotated[list[dict] | None, Field(description=(
+                       "给关键材料补一句用来说明什么 [{ref, use}]：ref 是原件段落、原件、判断的引用，use ≤100 字，留空去掉。"
+                       "读过、引用过什么由系统记录，不用填"))] = None,
+                   understanding: Annotated[dict | None, Field(description=UNDERSTANDING_DESC + "；重要决定变化时交")] = None
+                   ) -> dict:
+    """改约定（设计稿 18）：只记压缩后不能丢、不能走样的——约束、决定（带理由）、经验教训、任务级目标，每项只写现在是什么；
+    进展和计划写在你自己的文件里。约定在打开、接回会话和压缩后全部重新加载，保持简洁（有预算，超出时提示）。"""
     ctx.ws.inspection.guard_original_write(ctx.actor)
-    return ctx.ws.reading.update(ctx.actor, set=set, remove=remove, purpose=purpose, base_version=base_version)
+    return ctx.ws.reading.update(ctx.actor, set=set, remove=remove, purpose=purpose, base_version=base_version,
+                                 materials=materials, understanding=understanding)
 
 
 @op("context.get", effect="write")
 def context_get(ctx: Ctx, since_version: Annotated[int | None, Field(
-        description="只要这个版本之后的改动（人在工作台改了工作集时，提示里会给出）")] = None,
+        description="只要这个版本之后的改动（人在工作台改了约定时，提示里会给出）")] = None,
                 agent_session: Annotated[str | None, Field(
                     description="agent 自己的会话号（钩子或运行环境告诉你时填）：按对话记下谁已拉取")] = None) -> dict:
-    """拉取当前会话的工作集；since_version 给了只返回改动的项与删除的 key。"""
+    """拉取当前会话的约定；since_version 给了只返回改动的项与删除的 key。"""
     return ctx.ws.reading.get_working_set(ctx.actor, since_version, agent_session)
 
 
@@ -853,7 +865,7 @@ def context_files(ctx: Ctx,
                                   "memory 记忆 / plan 计划 / progress 进度 / handoff 交接 / transcript 对话记录 / other")] = None,
                   remove: Annotated[list[str] | None, Field(description="不再使用的文件路径（撤销登记，历史保留）")] = None,
                   confirm: Annotated[bool, Field(description="确认清单完整（开始时、压缩或恢复后、交接前各确认一次，没变化也确认）")] = False) -> dict:
-    """维护上下文文件清单（设计稿 18）：人在工作台按清单查看这些文件；handoff、plan、progress 三类登记与确认时留快照。"""
+    """维护上下文文件清单（设计稿 18）：新建或开始使用这类文件时立即登记，改过之后再确认。人在工作台按清单查看这些文件；handoff、plan、progress 三类登记与确认时留快照。"""
     ctx.ws.inspection.guard_original_write(ctx.actor)
     return ctx.ws.reading.files(ctx.actor, register=add, unregister=remove, confirm=confirm)
 
@@ -861,19 +873,35 @@ def context_files(ctx: Ctx,
 @op("context.check", effect="write")
 def context_check(ctx: Ctx,
                   conflicts: Annotated[list[dict] | None, Field(
-                      description="工作集与你当前上下文的冲突 [{key?, text}]：说清哪里不一致；没有冲突给空")] = None,
+                      description="约定与你当前上下文的冲突 [{key?, text}]：说清哪里不一致；没有冲突给空")] = None,
                   files_confirmed: Annotated[bool, Field(description="文件清单已核对完整")] = False,
-                  note: Annotated[str | None, Field(description="补充说明")] = None) -> dict:
-    """reading_resume 之后提交核对结果（没有冲突也提交）：冲突进人的待处理队列，由人在会话页处理。"""
-    return ctx.ws.reading.check(ctx.actor, conflicts=conflicts, files_confirmed=files_confirmed, note=note)
+                  note: Annotated[str | None, Field(description="补充说明")] = None,
+                  understanding: Annotated[dict | None, Field(description=UNDERSTANDING_DESC)] = None) -> dict:
+    """接回会话之后提交核对结果（没有冲突也提交）：冲突进人的待处理队列，由人在会话页处理。"""
+    return ctx.ws.reading.check(ctx.actor, conflicts=conflicts, files_confirmed=files_confirmed, note=note,
+                                understanding=understanding)
 
 
 @op("context.edit", effect="user")
 def context_edit(ctx: Ctx, session_id: str, set: list[dict] | None = None,  # noqa: A002
                  remove: list[str] | None = None, purpose: str | None = None) -> dict:
-    """人在会话页编辑工作集（新增、改写、删除）；AI 下次调用 burrowl 时会收到提示并拉取改动。"""
-    ctx.actor.require_human("编辑工作集")
+    """人在会话页编辑约定（新增、改写、删除；项里 corrects 填 AI 某次"当前的理解"的事件号，表示这是对它的纠正）；AI 下次调用 burrowl 时会收到提示并拉取改动。"""
+    ctx.actor.require_human("编辑约定")
     return ctx.ws.reading.update(ctx.actor, set=set, remove=remove, purpose=purpose, session_id=session_id)
+
+
+@op("context.confirm", effect="user")
+def context_confirm(ctx: Ctx, session_id: str, key: str, text: str) -> dict:
+    """人确认一项约定：text 是看到的文字，已被改过就拒绝。AI 之后改写它，会话页会标出改了什么。"""
+    return ctx.ws.reading.confirm(ctx.actor, session_id, key, text)
+
+
+@op("context.files_edit", effect="user")
+def context_files_edit(ctx: Ctx, session_id: str, add: list[dict] | None = None,
+                       remove: list[str] | None = None) -> dict:
+    """人在会话页登记（[{path, kind, note?}]，绝对路径）或撤销上下文文件；AI 下次打开或接回会话时看到，读过后确认。"""
+    ctx.actor.require_human("登记上下文文件")
+    return ctx.ws.reading.files(ctx.actor, register=add, unregister=remove, session_id=session_id)
 
 
 @op("context.rename", effect="user")
@@ -901,23 +929,24 @@ def reading_note(ctx: Ctx,
 
 
 def _titled(ctx: Ctx, view: dict) -> dict:
-    """agent 对话的标题只给工作台：AI 不需要知道本机其他对话叫什么（设计稿 18 D-35）。"""
+    """只给工作台的内容：agent 对话的标题（设计稿 18 D-35）、AI 当前的理解、可能漏登记的文件。"""
     if ctx.channel == "http":
         return ctx.ws.reading.with_titles(view)
-    view.pop("told_titles", None)
+    for key in ("told_titles", "understandings", "maybe_files"):  # 当前的理解只给人看（D-53）
+        view.pop(key, None)
     return view
 
 
 @op("reading.list")
 def reading_list(ctx: Ctx, limit: Annotated[int, Field(ge=1, le=100)] = 30) -> list[dict]:
-    """最近的 AI 阅读会话：标题（第一次写的目的，人可以改）、当前目的、工作集项数、状态灯（文件清单已确认、边界后已核对、待处理条数）、最后活跃时间。"""
+    """最近的 AI 阅读会话：标题（第一次写的目的，人可以改）、当前目的、约定项数、状态灯（文件清单已确认、边界后已核对、待处理条数）、最后活跃时间。"""
     items = ctx.ws.reading.sessions(limit)
     return [_titled(ctx, s) for s in items]
 
 
 @op("reading.get")
 def reading_get(ctx: Ctx, session_id: Annotated[str | None, Field(description="会话 ID；默认当前会话")] = None) -> dict:
-    """一个阅读会话的全部内容：状态灯、工作集、待处理、文件清单、压缩报告、边界前读过的段落、读了什么、工作集历史。"""
+    """一个阅读会话的全部内容：状态灯、约定、材料（读过、引用过什么，支撑什么）、待处理、文件清单、压缩报告、检索与写下的判断、约定的历史。"""
     return _titled(ctx, ctx.ws.reading.get(session_id or ctx.actor.session_id))
 
 

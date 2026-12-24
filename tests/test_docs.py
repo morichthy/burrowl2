@@ -69,3 +69,36 @@ def test_ops_reference_is_current():
     for path, fn in gen_reference.OUTPUTS:
         current = path.read_text(encoding="utf-8") if path.exists() else ""
         assert current == fn(), f"{path.relative_to(ROOT)} 已过期：运行 uv run python tools/gen_reference.py"
+
+
+def test_agent_install_guide_is_complete(tmp_path, monkeypatch):
+    """给 AI 的接入步骤：占位符全部填上，示例 JSON 与脚本合法；发布说明和安装程序指向同一条命令。"""
+    import json  # noqa: PLC0415
+
+    from burrowl.interfaces import agent_setup, install  # noqa: PLC0415
+
+    root = tmp_path / "有 空格"
+    (root / "bin").mkdir(parents=True)
+    (root / "bin" / "burrowl.cmd").write_text("", encoding="ascii")
+    monkeypatch.setenv("BURROWL_HOME", str(root / "current"))
+    text = agent_setup.guide()
+    assert set(re.findall(r"\{\{[^}]*\}\}", text)) == {"{{…}}"}  # 只剩开头解释占位符的那两处
+    blocks = [json.loads(b) for b in re.findall(r"```json\n(.*?)```", text, re.S)]
+    assert blocks[0] == install.mcp_config()
+    hook = blocks[1]["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    assert hook == f'"{(root / "bin" / "burrowl.cmd").as_posix()}" hook session-start'
+    compile(re.search(r"```python\n(.*?)```", text, re.S)[1], "wrapper", "exec")
+    for flag in ("--file", "--print", "--project"):
+        assert flag in text
+    assert "agent-setup --guide" in agent_setup.prompt()
+    for path, needed in (("packaging/RELEASE_TEMPLATE.md", "agent-setup --guide"), ("README.md", "agent-setup --prompt"),
+                         ("packaging/setup.ps1", "agent-setup --prompt")):
+        assert needed in (ROOT / path).read_text(encoding="utf-8-sig"), path
+
+
+def test_reading_rules_match_skill():
+    """阅读会话的交互规则只有一份来源（设计稿 18 D-61）：RULES 第 8 节与代码里的逐字相同。"""
+    from burrowl.services import reading_rules
+
+    text = (ROOT / "skills" / "RULES.md").read_text(encoding="utf-8")
+    assert reading_rules.FULL in text and "\n".join(reading_rules.RECHECK) in text

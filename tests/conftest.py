@@ -53,6 +53,7 @@ def agent_home(tmp_path_factory, monkeypatch):
     """测试不碰真实的用户级说明文件（设计稿 18 D-23）：agent 家目录指到临时目录。"""
     home = tmp_path_factory.mktemp("agent-home")
     monkeypatch.setenv("BURROWL_AGENT_HOME", str(home))
+    monkeypatch.delenv("BURROWL_HOME", raising=False)  # 外面设了也不去写那个安装的记录
     record = tmp_path_factory.mktemp("install") / "burrowl-install.json"  # 写过哪些说明文件记在安装记录里，也隔离
     real = install._record_path
     monkeypatch.setattr(install, "_record_path",

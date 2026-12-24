@@ -2,11 +2,12 @@
 
 不逐个 agent 适配：Claude Code、Codex 的钩子输入都带 agent 会话号（`session_id`），起因叫 `source` 或 `trigger`；
 按 agent 会话号找 `reading_open(agent_session=…)` 记下的阅读会话。钩子的标准输出会被注入 agent 的上下文，
-所以只在有用时输出、尽量短；任何错误都不影响 agent（调用方吞掉异常、退出码 0）。
+所以只在有用时输出：会话开始、压缩后放回一次完整内容，
+用户发消息时只在人改了约定时提示；任何错误都不影响 agent（调用方吞掉异常、退出码 0）。
 """
 from ..core.actor import Actor
-from ..services import agent_sessions
-from ..services.reading import KIND_ORDER, WORKING_SET_RULE
+from ..services import agent_sessions, reading_rules
+from ..services.reading import KIND_ORDER
 
 EVENTS = ("session-start", "pre-compact", "prompt")
 HOOK_ACTOR = Actor("system:hook", "system", "ses_hook")
@@ -21,13 +22,39 @@ def _agent_session(payload: dict) -> str | None:
 
 
 def render_working_set(ws_view: dict) -> str:
-    lines = [f"工作集 v{ws_view['version']}" + (f"｜目的：{ws_view['purpose']}" if ws_view.get("purpose") else "")]
+    lines = [f"## 约定 v{ws_view['version']}" + (f"｜目的：{ws_view['purpose']}" if ws_view.get("purpose") else "")]
     for kind in KIND_ORDER:
         items = [i for i in ws_view["items"] if i["kind"] == kind]
         if items:
             lines.append(f"{LABEL[kind]}：")
-            lines += [f"- {i['key']} {i['text']}" for i in items]
-    return "\n".join(lines)
+            lines += [f"- {i['key']} {i['text']}" + ("（用户确认过）" if i.get("confirmed") else "") for i in items]
+    return "\n".join(lines if len(lines) > 1 else [*lines, "还没有写约定。"])
+
+
+def render_materials(brief: dict) -> str:
+    lines = ["## 材料索引（按需重读，不要一次全读）"]
+    for m in brief["items"]:
+        about = [f"段落 {'、'.join(m['anchors'])}"] if m.get("anchors") else []
+        about += [f"支撑 {'、'.join(m['supports'])}"] if m.get("supports") else []
+        about += [f"用来说明：{m['use']}"] if m.get("use") else []
+        about += ["压缩前读的，引用前重读"] if m.get("stale") else []
+        lines.append(f"- {m['id']} {m.get('title') or ''}" + (f"（{'；'.join(about)}）" if about else ""))
+    lines += [f"- {brief['more']}"] if brief.get("more") else []
+    lines += [f"搜过：{'；'.join(brief['searched'])}"] if brief.get("searched") else []
+    lines += [f"当时没搜到：{'；'.join(brief['not_found_then'])}"] if brief.get("not_found_then") else []
+    return "\n".join(lines) if len(lines) > 1 else ""
+
+
+def render_loaded(ws, sid: str, state: dict) -> str:
+    """压缩、恢复后放回的完整内容，与 reading_resume 返回的一致（D-58）。"""
+    changed = [f"- {f['path']}（{'找不到' if f['drift'] == 'missing' else '有变化'}）"
+               for f in ws.reading._files_view(state) if f["active"] and f["drift"]]  # noqa: SLF001
+    parts = ["## 接回后的核对步骤\n" + "\n".join(reading_rules.RECHECK),
+             render_working_set(ws.reading._working_set(state)),  # noqa: SLF001 - 同一套折叠，钩子只做展示
+             render_materials(ws.reading.materials.brief(sid, state)),
+             "## 上次确认后有变化的上下文文件\n" + "\n".join(changed) if changed else "",
+             "## 交互规则\n" + reading_rules.FULL]
+    return "\n\n".join(p for p in parts if p)
 
 
 def _fork_step(parent: str | None, agent_sid: str) -> str:
@@ -36,7 +63,7 @@ def _fork_step(parent: str | None, agent_sid: str) -> str:
     source = parent or "原会话号"
     return (f"burrowl：这是从另一个对话分叉出来的新对话。{which}，不要接着用它；要用 burrowl 时先调用 "
             f"reading_open(forked_from=\"{source}\", agent_session=\"{agent_sid}\") 开自己的阅读会话"
-            "（会复制原来的工作集），之后每次调用都带 reading_session=新返回的会话号。"
+            "（会复制原来的约定），之后每次调用都带 reading_session=新返回的会话号。"
             + ("" if parent else "原对话没用过 burrowl 就不填 forked_from。"))
 
 
@@ -64,16 +91,14 @@ def run(ws, event: str, payload: dict) -> str:
                     f"reading_open(agent_session=\"{agent_sid}\")；如果是接着已有的阅读会话，"
                     f"用 reading_resume(session_id=ses_…, agent_session=\"{agent_sid}\") 接回"
                     "（分叉出来的用 reading_open 的 forked_from）。之后每次调用都带 reading_session=返回的会话号。")
-        state = ws.reading.state(sid)
         reason = {"compact": "上下文刚被压缩", "resume": "会话刚恢复",
                   "clear": "上下文刚被清空"}.get(source, "会话开始")
         if source == "fork":  # 有的 agent 分叉后仍报原对话号
             return _fork_step(sid, agent_sid)
-        r = "compact" if source == "compact" else "resume"
-        step = (f"请先调用 reading_resume(session_id=\"{sid}\", reason=\"{r}\")，"
-                f"按返回的规程核对后用 context_check 提交；之后每次调用都带 reading_session=\"{sid}\"。")
-        view = ws.reading._working_set(state)  # noqa: SLF001 - 同一套折叠，钩子只做展示
-        return f"burrowl：{reason}；本任务的阅读会话是 {sid}。{step}\n{WORKING_SET_RULE}\n\n{render_working_set(view)}"
+        state = ws.reading.boundary(HOOK_ACTOR, sid, "compact" if source == "compact" else "resume", agent_sid)
+        return (f"burrowl：{reason}；本任务的阅读会话是 {sid}，之后每次调用都带 reading_session=\"{sid}\"。"
+                "以下就是 reading_resume 会返回的内容，不必再调用它；请现在按核对步骤核对，用 context_check 提交。\n\n"
+                + render_loaded(ws, sid, state))
     if event == "pre-compact":
         if sid:
             ws.reading.compact(HOOK_ACTOR, sid, source or "auto")
@@ -91,8 +116,8 @@ def run(ws, event: str, payload: dict) -> str:
         state = ws.reading.state(sid)
         seen = ws.reading.seen_by(state, agent_sid)
         if state["human_version"] > seen:
-            return (f"burrowl：人在工作台把阅读会话 {sid} 的工作集改到了 v{state['version']}；"
+            return (f"burrowl：人在工作台把阅读会话 {sid} 的约定改到了 v{state['version']}；"
                     f"请调用 context_get(since_version={seen}, reading_session=\"{sid}\", "
-                    f"agent_session=\"{agent_sid}\") 拉取改动。")
+                    f"agent_session=\"{agent_sid}\") 拉取改动；与用户最新说的话冲突时以用户为准。")
         return ""
     raise ValueError(event)

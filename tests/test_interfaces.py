@@ -282,3 +282,18 @@ def test_workbench_state_migrates_from_default_workspace(two_workspaces):
     (main.root / "server.json").write_text(json.dumps({"port": 8799, "token": "old", "pid": 1}), encoding="utf-8")
     assert http.server_state() == {"port": 8799, "token": "old"}
     assert http.state_path().exists() and http.state_path().parent != main.root
+
+
+def test_mcp_ignores_modules_in_the_project_directory(tmp_path):
+    """客户端在用户的项目目录里启动 MCP：那里的 mcp.py 不能被当成 mcp 包加载。"""
+    import os  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+
+    from burrowl.interfaces import install  # noqa: PLC0415
+
+    (tmp_path / "mcp.py").write_text("raise SystemExit('loaded from project')", encoding="utf-8")
+    server = install.mcp_config()["mcpServers"]["burrowl"]
+    done = subprocess.run([server["command"], "-c", "import mcp.types"], cwd=tmp_path, capture_output=True,
+                          env={**os.environ, **server["env"]}, timeout=60)
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+

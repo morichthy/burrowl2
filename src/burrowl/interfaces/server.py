@@ -52,7 +52,7 @@ def _spawn_serve(*, wait: bool) -> subprocess.Popen:
     if os.environ.get("BURROWL_HOME") and (bundled / "python.exe").exists():
         python = bundled / "python.exe"
         env.update(BURROWL_HOME=str(current) + os.sep, BURROWL_LAUNCHER=str(current / "burrowl.cmd"),
-                   PYTHONNOUSERSITE="1")
+                   PYTHONNOUSERSITE="1", PYTHONSAFEPATH="1")
     else:  # 开发环境
         python = Path(sys.executable)
     windowless = python.with_name("pythonw.exe")

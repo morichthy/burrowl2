@@ -79,8 +79,11 @@
 | 巡检员 / 复核员 | 巡检员（辅 agent）领取巡检包、提交发现；复核员（主 agent）对每条发现自己重读原件后确认、驳回或拿不准。都由人点按钮启动 | 复核员的意见不等于人已处理 | 设置 `inspection.inspector` / `inspection.reviewer`；`review.ai_submit(dec_…)` |
 | 巡检原则 | 给巡检员、复核员的工作原则，随领取结果交给 AI；人在设置页改，清空即回到默认原则（设计稿 08 D-36） | 不是系统强制的规则：先读后报、依据只能是原件层与判断层等写在代码里，改原则不会放宽 | 设置 `inspection.guidelines`，`inspection.guidelines` 操作 |
 | 覆盖图 | 原件段落的五档：被引用、读过未引、命中未读（多次被检索返回却没人读）、相关未读（和近期判断最相关却没人读）、冷区 | 不是指标；没读过不等于有用；框架内容，不能作为依据 | `coverage.view`；检索命中记录（过程日志 `search` 事件） |
-| 阅读会话 | 一个 agent 任务会话在 burrowl 里的对应（一个会话号，MCP 调用用 `reading_session` 指明）：工作集、上下文文件清单、边界与核对，以及读了什么（读取记录、检索命中、写下的判断读时算出）。标题是第一次写的目的，只有人能改 | 全部是过程内容，不能作为依据 | 事件 `reading.*`、`context.*`，设计稿 18（修订设计稿 13） |
-| 工作集 | 阅读会话里"现在是什么"：目的 + 目标 / 约束 / 决定 / 经验教训 / 认知，每项有稳定编号（如 `C-3`），只保留最新状态；压缩后被 AI 重新加载 | 修正就改写，不留作废项；历史只在第三层可查、不加载 | `context.update` / `context.edit` / `context.get`，设计稿 18 |
+| 阅读会话 | 一个 agent 任务会话在 burrowl 里的对应（一个会话号，MCP 调用用 `reading_session` 指明）：约定、材料、AI 当前的理解、上下文文件清单、边界与核对。标题是第一次写的目的，只有人能改 | 全部是过程内容，不能作为依据 | 事件 `reading.*`、`context.*`，设计稿 18（修订设计稿 13） |
+| 约定 | 阅读会话里压缩后不能丢、不能走样的内容：目的 + 约束 / 决定 / 经验教训 / 任务级目标，每项有稳定编号（如 `C-3`），标明来源（你说的、你写的、AI 推断），人可以确认 | 不是第二份摘要，进展归 agent 自己；只写当前最终状态，历史可查但不加载；原名"工作集"，字段名仍是 `working_set` | `context.update` / `context.edit` / `context.confirm` / `context.get`，设计稿 18 §H |
+| 材料索引 | 阅读会话里读过、引用过、搜过的内容，各自支撑什么；由系统从记录算出，AI 只能补一句用途 | 给 AI 的只是索引，用到时重读原文；AI 不经过 burrowl 读的看不到 | `services/reading_materials.py`，设计稿 18 §H3 |
+| AI 当前的理解 | AI 自述在做什么、做到哪、依据哪些假设、哪里没把握，供人对照和纠正 | 不会回到 AI 的上下文；人的纠正成为一条约定 | `context.check` / `context.update` 的 `understanding`，设计稿 18 §H4 |
+| 交互规则 | AI 使用阅读会话要遵守的规则：短规则常驻在说明文件和 MCP 说明里，完整版在打开、接回会话和压缩后给一次 | 不含 Skill 正文；压缩后 Skill 要重新读 | `services/reading_rules.py`，Skill RULES 第 8 节 |
 | 上下文边界 | 压缩、恢复或 MCP 重启的时刻；边界前读过、之后没重读的原件段落 AI 很可能已不记得原文 | 边界后 AI 应提交核对（`context_check`） | `reading.resume`、`reading.compact`，提示 `STALE_READ_CITATION` |
 | 不外发 | 人把一份原件标为不外发：它的原文不进巡检包，巡检会话里读不到、检索不返回 | 平时的 AI 会话不受影响；不是退役 | 表 `artifact_policies`（`pol_`），`artifact.policy`；错误码 `NOT_OUTBOUND` |
 | 低影响待决策、抽查 | 影响范围为 0 的待决策项默认折叠；每周从 AI 生成未复核的框架页里固定挑几页给人看（D-07） | 不是规则：只是为了先看后果大的 | `decisions.impact`；`review.sample` |
