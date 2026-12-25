@@ -23,11 +23,11 @@
 3. 新开一个终端，运行 `burrowl init <新的数据目录>`，再运行 `burrowl open` 打开工作台。
 4. **接入 AI**：把下面的话发给你的 AI。
 
-> 请把 burrowl 接入你自己。先运行 `burrowl agent-setup --guide`（找不到命令时用安装根目录下的 `bin\burrowl.cmd`），按输出的步骤做：查清你这个客户端的 MCP 配置、Skill 目录、说明文件和钩子，先告诉我打算改哪些文件、各加什么，我同意后再动手；做完逐项验证，并告诉我哪些没做、为什么。
+> 请把 burrowl 接入你自己。先运行 `burrowl agent-setup --guide`（找不到命令时用安装根目录下的 `bin\burrowl.cmd`），按输出的步骤做：查清你这个客户端的 MCP 配置、Skill 目录、说明文件和钩子，先告诉我打算改哪些文件、各加什么，我同意后再动手；以前接入过的，按"升级之后"一节逐项核对。做完逐项验证，并告诉我哪些没做、为什么。
 
 安装程序结束时也会显示这段话，并填好本机路径。AI 不能运行命令时，你自己运行 `burrowl agent-setup --guide`，把输出贴给它。
 
-步骤会按客户端的情况处理：有没有钩子、支不支持 Skill、有没有说明文件（用户级、只有项目里的、只能填系统提示词、都没有）。客户端不支持压缩后自动核对时，AI 会明确告诉你差在哪、要你做什么。全文见 [docs/AGENT_INSTALL.md](https://github.com/morichthy/burrowl2/blob/main/docs/AGENT_INSTALL.md)。
+步骤会按客户端的情况处理：有没有钩子、支不支持 Skill、有没有说明文件（用户级、只有项目里的、只能填系统提示词、都没有）。客户端不支持压缩后自动核对时，或拿不到压缩摘要时，AI 会明确告诉你差在哪、要你做什么。全文见 [docs/AGENT_INSTALL.md](https://github.com/morichthy/burrowl2/blob/main/docs/AGENT_INSTALL.md)。
 
 ### 升级
 

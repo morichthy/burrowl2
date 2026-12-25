@@ -28,7 +28,7 @@ burrowl 不知道你是哪个客户端：你的 MCP 配置写在哪、从哪里�
 | MCP 服务登记在哪个文件或界面，格式是 JSON、TOML 还是别的；支不支持 stdio | 第 2 步（必需） |
 | 支不支持 Skill（`SKILL.md`），从哪个目录读 | 第 3 步 |
 | 哪个说明文件**每次对话都加载、压缩后仍在**：先找用户级的，再找不入库的个人文件，最后才是项目文件 | 第 4 步 |
-| 有没有钩子（hook）；有哪些事件；标准输入给什么；输出会不会放进你的上下文；**压缩后能不能唤醒空闲的你；回答结束时能不能让你继续** | 第 5 步 |
+| 有没有钩子（hook）；有哪些事件；标准输入给什么；输出会不会放进你的上下文；**压缩后能不能唤醒空闲的你；回答结束时能不能让你继续；压缩后能不能拿到摘要全文** | 第 5 步 |
 
 查完把结果和打算做的改动列成一张表给用户，等用户同意。
 
@@ -85,7 +85,8 @@ burrowl 不知道你是哪个客户端：你的 MCP 配置写在哪、从哪里�
 |---|---|---|---|
 | 会话开始、恢复、压缩后 | `session-start` | 标准输出：放进你的上下文 | 靠第 4 步的规则让你自己接回 |
 | 压缩前 | `pre-compact` | 没有输出 | `session-start` 会补记；两条都没有时，`stop` 不会要求补做 |
-| 压缩后，唤醒空闲的 AI | `post-compact` | 标准错误，退出码 2 | 降为 B 级 |
+| 压缩后，唤醒空闲的 AI（标准输入带摘要时一并存下） | `post-compact` | 标准错误，退出码 2 | 降为 B 级 |
+| 压缩后，只存摘要 | `compact-summary` | 没有输出 | 用户在会话页看不到压缩摘要 |
 | 用户发消息时 | `prompt` | 标准输出：放进你的上下文 | 用户改了约定时，你下次调用 burrowl 才会知道 |
 | 回答结束时 | `stop` | 平时没有输出；该补做时是 `{"decision": "block", "reason": "…"}` | 降为 C 级 |
 
@@ -106,6 +107,17 @@ burrowl 不知道你是哪个客户端：你的 MCP 配置写在哪、从哪里�
 - **`post-compact` 只在客户端能唤醒空闲 AI 时配**：否则用户只会看到一条钩子报错。
 - 客户端对钩子输出有上限的，设到不低于 1 万字。
 
+**压缩摘要给用户看**：客户端压缩时写的摘要，burrowl 可以存下来，用户在会话页对照约定，看有没有漏掉或走样。摘要全文放在标准输入的 `compact_summary`（也认 `compactSummary`、`summary`）：
+
+| 你的客户端 | 怎么做 |
+|---|---|
+| 压缩后的钩子带摘要，且配了 `post-compact`（如 Claude Code） | 不用另配，`post-compact` 会一并存下 |
+| 压缩后的钩子带摘要，但不能唤醒 AI | 给压缩后的时机配 `compact-summary` |
+| 钩子不带摘要，但摘要以明文写在对话记录或某个文件里 | 用转换脚本取出**最近一次**的摘要，填进 `compact_summary`，再调用 `compact-summary`。取不准就不要做：存错比没有更误导人 |
+| 摘要加密、只在服务端，或没有钩子 | **不支持**。跳过并告诉用户；不要凭记忆写一份代替，那不是真正的摘要 |
+
+摘要可能含对话里的敏感内容，会存进用户的数据目录，并随它备份和导出。**配之前告诉用户这一点**；不想存的，在工作台"设置 → 阅读会话"里关掉，核对不受影响。
+
 **A 级示例：Claude Code**（用户级 `settings.json`，合并进已有的 `hooks`，不要覆盖别人的；已有 burrowl 的旧条目直接替换）：
 
 ```json
@@ -122,17 +134,18 @@ burrowl 不知道你是哪个客户端：你的 MCP 配置写在哪、从哪里�
 
 版本较旧、文档里没有 `args`、`PostCompact` 或 `asyncRewake` 的：不配 `post-compact`，按 B 级处理，或请用户先升级客户端。
 
-**B 级：Codex**：按它的官方文档把 `session-start`、`pre-compact`、`prompt`、`stop` 分别配到 `SessionStart`、`PreCompact`、`UserPromptSubmit`、`Stop`；输出格式不用转换。配好后可能要用户在客户端里信任这些钩子才会运行。
+**B 级：Codex**：按它的官方文档把 `session-start`、`pre-compact`、`prompt`、`stop` 分别配到 `SessionStart`、`PreCompact`、`UserPromptSubmit`、`Stop`；输出格式不用转换。它的 `PostCompact` 按目前的文档不带摘要，这一项告诉用户不支持；以你的版本的文档为准。配好后可能要用户在客户端里信任这些钩子才会运行。
 
-**其他客户端**：把上面五个事件对到它的时机，再看输出：能"放进上下文"的配前两类，能"阻止结束、让 AI 继续"的配 `stop`。要求别的字段时用转换脚本改写。
+**其他客户端**：把上面五个事件对到它的时机，再看输出：能"放进上下文"的配前两类，能"阻止结束、让 AI 继续"的配 `stop`，能拿到摘要的配 `compact-summary`。要求别的字段时用转换脚本改写。
 
 转换脚本示例（Python；改成你的客户端的字段名；`stop` 的输出本身是 JSON，要另外改写成客户端表示"继续"的格式。存到用户的配置目录，不要放进 burrowl 的安装目录，升级会清掉）：
 
 ```python
 import json, os, subprocess, sys
-event = sys.argv[1]                                  # session-start / pre-compact / prompt / stop
+event = sys.argv[1]                                  # 第 5 步表里的事件名
 data = json.loads(sys.stdin.buffer.read() or b"{}")
-payload = {"session_id": data.get("chatId"), "source": data.get("reason", "")}   # ← 换成你的字段名
+payload = {"session_id": data.get("chatId"), "source": data.get("reason", ""),   # ← 换成你的字段名
+           "compact_summary": data.get("summaryText", "")}              # 没有摘要就删掉这一行
 cmd = [r"{{python}}", "-m", "burrowl.interfaces.cli", "hook", event]
 env = {**os.environ, "PYTHONUTF8": "1", "PYTHONSAFEPATH": "1"}
 done = subprocess.run(cmd, input=json.dumps(payload).encode(), capture_output=True, env=env)
@@ -144,7 +157,7 @@ if text:                                             # ← 换成你的客户端
 ## 第 6 步 验证，然后告诉用户
 
 1. **MCP**：重启后调用 `system_status`，能返回数据目录就通了。
-2. **钩子命令**：把 `{"session_id": "install-test", "source": "startup"}` 用管道传给第 5 步 `session-start` 那条命令，应输出以"burrowl：本 agent 会话号 install-test"开头的一段话；同样试 `stop` 和 `post-compact`，应该没有输出、退出码 0。这个检查不写入任何记录。不要用 `< 文件` 传给 `burrowl.cmd`，经启动器会读不到。
+2. **钩子命令**：把 `{"session_id": "install-test", "source": "startup"}` 用管道传给第 5 步 `session-start` 那条命令，应输出以"burrowl：本 agent 会话号 install-test"开头的一段话；同样试 `stop`、`post-compact`（配了 `compact-summary` 的也试），应该没有输出、退出码 0。这个检查不写入任何记录。不要用 `< 文件` 传给 `burrowl.cmd`，经启动器会读不到。
 3. **钩子有没有进上下文**：新开一个对话，看开头有没有这样一段话。
 4. **交互规则**：新开一个对话，看上下文里有没有"burrowl 阅读会话的交互规则（版本 N"。没有就说明写的文件不会被加载，回到第 4 步换一种。
 
@@ -165,13 +178,15 @@ if text:                                             # ← 换成你的客户端
 - **C 级**："这个客户端只能把约定放回给我，不能保证我一定核对。要紧的任务，压缩后请说一句'先核对'。"
 - **D 级**："**这个客户端不支持自动核对**（说明原因：没有钩子，或钩子里没有对话号）。发现我忘了前文时，请在工作台的会话页点'复制"接回会话"提示'发给我。"
 
+**压缩摘要也要说明**：能存的，告诉用户"压缩摘要会存进你的数据目录，在会话页的'压缩摘要'里看，可以在设置里关掉"；不能存的，告诉用户"这个客户端拿不到压缩摘要"和原因。
+
 客户端以后加了这类功能，再让你重做第 5 步即可。
 
 ## 升级之后
 
-运行新版 `setup.cmd` 会自动更新：程序、登记过的 Skill 目录、用户级说明文件里的那一段。需要另外做的：
+运行新版 `setup.cmd` 会自动更新：程序、登记过的 Skill 目录、用户级说明文件里的那一段。**钩子、MCP 配置和粘贴出去的文字不会自动更新**，用户让你升级或核对接入时，逐项检查：
 
-- 2.8.0 及以前配的钩子：按第 5 步改成"程序 + 参数"的写法，补上 `post-compact` 和 `stop`。旧的三条仍能用，但没有自动核对；电脑上没有 Git Bash 时，旧写法可能一直没有运行；
+- 2.8.0 及以前配的钩子：按第 5 步改成"程序 + 参数"的写法，补上 `post-compact` 和 `stop`（只能存摘要的客户端补 `compact-summary`）。旧的三条仍能用，但没有自动核对，也不会存压缩摘要；电脑上没有 Git Bash 时，旧写法可能一直没有运行；
 - 重启客户端的 burrowl MCP 服务，并在工作台点"重启服务"；
 - 2.7.0 及以前登记的 MCP，`env` 里没有 `PYTHONSAFEPATH`，补上 `"PYTHONSAFEPATH": "1"`；
 - 粘贴在系统提示词里的，用 `--print` 重新取出并替换；

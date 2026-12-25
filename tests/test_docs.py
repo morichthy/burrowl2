@@ -91,8 +91,9 @@ def test_agent_install_guide_is_complete(tmp_path, monkeypatch):
         hook = configured[name][0]["hooks"][0]  # 程序 + 参数，不经过 shell：PowerShell 与 Git Bash 都能跑
         assert hook["command"] == sys.executable and hook["args"][-2:] == ["hook", event]
         assert hook.get("asyncRewake", False) is (event == "post-compact")
-    assert set(hooks.EVENTS) == {c[0]["hooks"][0]["args"][-1] for c in configured.values()}
+    assert set(hooks.EVENTS) - {"compact-summary"} == {c[0]["hooks"][0]["args"][-1] for c in configured.values()}
     assert f'"{(root / "bin" / "burrowl.cmd").as_posix()}" hook' in text
+    assert "`compact-summary`" in text and "拿不到压缩摘要" in text and "不会自动更新" in text
     assert "不支持自动核对" in text  # 不支持的客户端要明确告诉用户
     compile(re.search(r"```python\n(.*?)```", text, re.S)[1], "wrapper", "exec")
     for flag in ("--file", "--print", "--project"):

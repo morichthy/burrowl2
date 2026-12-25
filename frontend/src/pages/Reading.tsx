@@ -175,6 +175,7 @@ function ReadingDetail({ sessionId }: { sessionId: string }) {
 
       <AgreementsPanel sessionId={sid} view={view} onChange={reload} />
       <UnderstandingPanel sessionId={sid} view={view} onChange={reload} />
+      <SummaryPanel sessionId={sid} view={view} />
       <MaterialsPanel sessionId={sid} view={view} />
       <FilesPanel sessionId={sid} files={view.files} maybe={view.maybe_files ?? []} legacy={view.legacy_handoff} onChange={reload} />
 
@@ -489,6 +490,77 @@ function UnderstandingPanel({ sessionId, view, onChange }: { sessionId: string; 
         </>
       )}
     </Panel>
+  );
+}
+
+// 压缩摘要（设计稿 18 D-70）：客户端压缩后交给钩子的那份，AI 实际带着它继续；只给人看，默认和约定并排对照
+function SummaryPanel({ sessionId, view }: { sessionId: string; view: any }) {
+  const all: any[] = view.summaries ?? [];
+  const [open, setOpen] = useState(false);
+  const [chosen, setChosen] = useState("");
+  const [against, setAgainst] = useState("agreements");
+  const current = all.find((s) => s.id === chosen) ?? all[0];
+  const last = [...view.reports].reverse().find((r: any) => r.kind === "compact" && r.reason !== "resume");
+  // 摘要和边界由两条钩子先后记下，差两分钟以内算同一次压缩
+  const missing = last && (!all[0] || Date.parse(last.at) - Date.parse(all[0].at) > 120_000);
+  const label = (s: any) => `${new Date(s.at).toLocaleString()}（${s.chars} 字）`;
+  return (
+    <details className="panel reading-more" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>压缩摘要（{all.length}）{missing ? " · 最近一次压缩没有收到" : ""}</summary>
+      <p className="muted small-text">客户端压缩时写的摘要，AI 带着它继续工作。只给你看，burrowl 不会再放回它的上下文；对照约定，看有没有漏掉或走样的。</p>
+      {missing && (
+        <p className="small-text">
+          <Tag tone="warn">没有摘要</Tag> <Time value={last.at} /> 的压缩没有收到摘要：客户端没有提供，或钩子还是旧的（没有 <code>post-compact</code>），也可能在设置里关掉了。让 AI 运行 <code>burrowl agent-setup --guide</code>，按第 5 步核对。
+        </p>
+      )}
+      {!last && all.length === 0 && <p className="muted small-text">还没有收到过压缩摘要。</p>}
+      {current && (
+        <>
+          <p className="small-text">
+            <select aria-label="看哪一份摘要" value={current.id} onChange={(e) => setChosen(e.target.value)}>
+              {all.map((s) => <option key={s.id} value={s.id}>{label(s)}</option>)}
+            </select>{" "}
+            对照{" "}
+            <select aria-label="摘要对照" value={against} onChange={(e) => setAgainst(e.target.value)}>
+              <option value="agreements">现在的约定</option>
+              {all.filter((s) => s.id !== current.id).map((s) => <option key={s.id} value={s.id}>摘要 {label(s)}</option>)}
+              <option value="">不对照</option>
+            </select>
+          </p>
+          {open && (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
+              <SummaryText sessionId={sessionId} id={current.id} />
+              {against === "agreements" && (
+                <div className="file-viewer" style={{ flex: "1 1 320px" }}>
+                  <h4>现在的约定（v{view.working_set.version}）</h4>
+                  {view.working_set.items.length === 0 && <p className="muted small-text">还没有约定。</p>}
+                  <ul className="reading-items">
+                    {view.working_set.items.map((i: any) => (
+                      <li key={i.key}><Tag>{KIND_LABEL[i.kind] ?? i.kind}</Tag> <code>{i.key}</code> {i.text}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {against && against !== "agreements" && against !== current.id && <SummaryText sessionId={sessionId} id={against} />}
+            </div>
+          )}
+        </>
+      )}
+    </details>
+  );
+}
+
+function SummaryText({ sessionId, id }: { sessionId: string; id: string }) {
+  const [out, error] = useLoad(() => call<any>("reading.summary", { session_id: sessionId, summary_id: id }), [sessionId, id]);
+  return (
+    <div className="file-viewer" style={{ flex: "1 1 320px" }}>
+      {error ? <ErrorBox error={error} /> : !out ? <Loading rows={2} /> : (
+        <>
+          <p className="muted small-text"><Time value={out.at} /> 收到{out.truncated ? " · 太长，只存了前 512 KB" : ""}</p>
+          <pre className="file-text">{out.text}</pre>
+        </>
+      )}
+    </div>
   );
 }
 

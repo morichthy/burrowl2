@@ -103,6 +103,13 @@ const RERANK: Item = {
   hint: "用 Cross-encoder 重排融合后的前几个单元（个数见下方“检索参数”）。默认不重排：回归题上本机的重排模型让段落命中从 8/12 降到 7/12，每次检索多约 1 秒（设计稿 06 D-08 修订）",
   options: { off: "不重排", auto: "装了重排模型就重排" },
 };
+// 阅读会话（设计稿 18 D-70）
+const COMPACT_SUMMARY: Item = {
+  key: "reading.compact_summary",
+  label: "压缩摘要",
+  hint: "AI 客户端压缩后把摘要交给钩子时，是否存下来供你在会话页查看。摘要可能含对话里的敏感内容，会随数据目录一起备份和导出；改成不保存只影响之后的压缩",
+  options: { on: "保存", off: "不保存" },
+};
 const CHANNEL_STATE: Record<string, string> = { ready: "已就绪", building: "补建中", off: "未启用", missing: "缺模型", error: "出错", on: "已启用" };
 
 function ChannelStatus({ s }: { s: any }) {
@@ -1071,7 +1078,7 @@ const SECTIONS: [string, string][] = [
   ["set-reading", "阅读"],
   ["set-models", "模型与引擎"],
   ["set-agents", "Agent"],
-  ["set-review", "复核"],
+  ["set-review", "复核"], ["set-sessions", "阅读会话"],
   ["set-index", "检索索引"],
   ["set-retrieval", "检索参数"],
   ["set-inspection", "巡检"],
@@ -1307,6 +1314,11 @@ export function Settings() {
       <Panel id="set-review" title="复核">
         <table className="kv settings">
           <tbody>{row(REVIEW_AI)}</tbody>
+        </table>
+      </Panel>
+      <Panel id="set-sessions" title="阅读会话">
+        <table className="kv settings">
+          <tbody>{row(COMPACT_SUMMARY)}</tbody>
         </table>
       </Panel>
       <Panel id="set-index" title="检索索引">

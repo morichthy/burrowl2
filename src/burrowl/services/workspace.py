@@ -106,6 +106,8 @@ DEFAULT_CONFIG = {
     # inspector / reviewer 巡检员、复核员 agent（agents 里的名称）；
     # framework_words 规则检查的评价性措辞（逗号分隔）。定时只准备，不调用大模型（D-01）
     "inspection": dict(INSPECTION_DEFAULTS),
+    # 阅读会话（设计稿 18 D-70）：compact_summary 是否保存钩子交来的压缩摘要（on / off）
+    "reading": {"compact_summary": "on"},
     # 消化外部材料（设计稿 09；设计稿 15 D-15 去掉了 max_claims，要点不设上限）
     "digest": dict(DIGEST_DEFAULTS),
     # 路径映射（设计稿 20 D-14）：[{"from": 旧前缀, "to": 新前缀}]。读外部原件、上下文文件的原路径时套用，

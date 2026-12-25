@@ -122,6 +122,7 @@ MCP 工具（除 `reading_open`、`reading_resume`）另有参数 `reading_sessi
 | [`reading.note`](#readingnote) | reading_note | 写入 | 旧版阅读会话笔记（设计稿 13），保留给旧客户端：已由 reading_open、context_update、context_files 代替，请改用它们。 |
 | [`reading.open`](#readingopen) | reading_open | 写入 | 打开阅读会话（设计稿 18）：一个 agent 任务会话对应一个阅读会话，第一次用 burrowl 时调用。返回会话号（请记进你的 任务列表或进度文件）、约定、文件清单与常见的上下文文件位置；之后每次调用都带 reading_session=这个会话号。 压缩、恢复或 MCP 重启后用 reading_resume 接回。 |
 | [`reading.resume`](#readingresume) | reading_resume | 写入 | 压缩、恢复或 MCP 重启之后接回阅读会话：记一条上下文边界，返回完整的交互规则、约定（与你的摘要冲突时以它为准）、 材料索引、文件清单及变化，以及接回后的核对步骤（recheck）；核对后用 context_check 提交。 |
+| [`reading.summary`](#readingsummary) | — | 仅人（工作台/命令行） | 查看一份压缩摘要的正文（客户端压缩后交给钩子的那份）；只给人看，不回到 AI 的上下文。 |
 | [`record.promote`](#recordpromote) | record_promote | 写入 | 把过程事件或原件片段升级为事实记录：对象、条件、方法、结果（逐字）、边界。条件不能补写，缺失的写进 gaps。 方法写到一个不知道目的的人能复现或核对：数据怎么产生、各组怎么设置、指标怎么定义，并用 cites 指向原文。 |
 | [`review.ai_submit`](#reviewai_submit) | review_ai_submit | 写入 | AI 复核：对照原件层、判断层核对一个条目。结果另记一档（AI 已复核），不等于人已复核；拿不准就交 unsure。 |
 | [`review.history`](#reviewhistory) | review_history | 读取 | 一个条目的复核与变更历史、当前复核状态，以及现在能否交给 AI 复核（巡检发现的待决策编号 dec_… 返回它的提交、复核员意见与处理）。 |
@@ -1290,6 +1291,15 @@ review.submit 的旧名称，参数与效果相同。
 | `reason` | string |  | `'unknown'` | compact 上下文被压缩 / resume 会话恢复 / restart MCP 重启 / unknown |
 | `agent_session` | string（可空） |  | `None` | agent 自己的会话号（钩子或运行环境告诉你时填，用于对应） |
 | `agent_title` | string（可空） |  | `None` | 这个对话在 agent 里的标题（知道时填，人在工作台用它认出这个对话） |
+
+## reading.summary
+
+查看一份压缩摘要的正文（客户端压缩后交给钩子的那份）；只给人看，不回到 AI 的上下文。
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `session_id` | string | 是 |  |  |
+| `summary_id` | string | 是 |  |  |
 
 ## record.promote
 

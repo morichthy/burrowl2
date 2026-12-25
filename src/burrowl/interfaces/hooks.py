@@ -12,7 +12,8 @@ from ..core.actor import Actor
 from ..services import agent_sessions, reading_rules
 from ..services.reading import KIND_ORDER
 
-EVENTS = ("session-start", "pre-compact", "post-compact", "prompt", "stop")
+EVENTS = ("session-start", "pre-compact", "post-compact", "compact-summary", "prompt", "stop")
+SUMMARY_KEYS = ("compact_summary", "compactSummary", "summary")
 HOOK_ACTOR = Actor("system:hook", "system", "ses_hook")
 LABEL = {"goal": "目标", "constraint": "约束", "decision": "决定", "lesson": "经验教训", "finding": "认知"}
 
@@ -60,6 +61,15 @@ def render_loaded(ws, sid: str, state: dict) -> str:
     return "\n\n".join(p for p in parts if p)
 
 
+def _keep_summary(ws, payload: dict, sid: str, agent_sid: str) -> None:
+    """客户端把压缩摘要交给钩子时存下来（D-70）；存不下不影响这条钩子本来的作用。"""
+    text = next((payload[k] for k in SUMMARY_KEYS if isinstance(payload.get(k), str)), "")
+    try:
+        ws.reading.keep_summary(HOOK_ACTOR, sid, text, agent_sid)
+    except Exception:  # noqa: BLE001, S110 - 见上
+        pass
+
+
 def _fork_step(parent: str | None, agent_sid: str) -> str:
     """分叉出的对话要开自己的阅读会话（D-34）：它的上下文是复制来的，里面的会话号属于原对话。"""
     which = f"原对话的阅读会话是 {parent}" if parent else "上下文里如果有 burrowl 的会话号（ses_…），它属于原对话"
@@ -81,6 +91,10 @@ def run(ws, event: str, payload: dict) -> str:
     agent_sid = _agent_session(payload)
     sid = ws.reading.by_agent_session(agent_sid) if agent_sid else None
     source = str(payload.get("source") or payload.get("trigger") or "")
+    if sid and event in ("session-start", "post-compact", "compact-summary"):
+        _keep_summary(ws, payload, sid, agent_sid)
+    if event == "compact-summary":  # 只存摘要、没有输出：给拿得到摘要但唤醒不了 AI 的客户端
+        return ""
     if event == "session-start":
         if not sid:
             if not agent_sid:
@@ -106,7 +120,7 @@ def run(ws, event: str, payload: dict) -> str:
         if sid:
             ws.reading.compact(HOOK_ACTOR, sid, source or "auto", agent_sid)
         return ""
-    if event == "post-compact":  # 与 session-start 可能同时运行：只读，边界由它们记
+    if event == "post-compact":  # 与 session-start 可能同时运行：不记边界，边界由它们记
         return reading_rules.CHECK_NOW.format(sid=sid) if sid else ""
     if event == "stop":
         if sid and ws.reading.check_due(sid, "stop", agent_sid):

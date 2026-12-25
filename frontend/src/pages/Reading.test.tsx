@@ -225,3 +225,24 @@ it("没收到过钩子的客户端：提示压缩后不会自动核对；收到�
   await screen.findByText(/最后活动/);
   expect(screen.queryByText(/压缩后不会自动核对/)).toBeNull();
 });
+
+it("压缩摘要：默认和约定对照，可换成上一份；压缩过却没收到时说明原因", async () => {
+  const boundary = { id: "evt_b", at: "2026-11-13T02:00:00.000Z", kind: "compact", reason: "manual", version: 3, checks: [] };
+  const summaries = [{ id: "evt_2", at: "2026-11-13T02:00:01.000Z", chars: 9, truncated: false }, { id: "evt_1", at: "2026-11-13T01:00:00.000Z", chars: 8, truncated: false }];
+  const mock = (over: any) => vi.mocked(call).mockImplementation(async (name: string, args: any) =>
+    name === "reading.get" ? detail(over) : name === "reading.summary" ? { id: args.summary_id, at: "t", truncated: false, text: `正文 ${args.summary_id}` } : {});
+  mock({ reports: [boundary], summaries });
+  const { unmount } = render(<Reading sessionId="ses_A" />);
+  const box = (await screen.findByText("压缩摘要（2）")).closest("details") as HTMLDetailsElement;
+  expect(call).not.toHaveBeenCalledWith("reading.summary", expect.anything()); // 展开才读正文
+  box.open = true;
+  fireEvent(box, new Event("toggle"));
+  expect(await screen.findByText("正文 evt_2")).toBeTruthy();
+  expect(screen.getByText(/现在的约定（v/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("摘要对照"), { target: { value: "evt_1" } });
+  expect(await screen.findByText("正文 evt_1")).toBeTruthy();
+  unmount();
+  mock({ reports: [boundary], summaries: [] });
+  render(<Reading sessionId="ses_A" />);
+  expect(await screen.findByText(/最近一次压缩没有收到/)).toBeTruthy();
+});

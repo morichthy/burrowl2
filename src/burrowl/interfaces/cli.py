@@ -341,7 +341,8 @@ def upgrade_cmd():
 
 @app.command("hook")
 def hook_cmd(event: str, data: str | None = DATA):
-    """agent 钩子的通用入口（设计稿 18 D-25）：session-start / pre-compact / post-compact / prompt / stop，
+    """agent 钩子的通用入口（设计稿 18 D-25）：session-start / pre-compact / post-compact /
+    compact-summary / prompt / stop，
     从标准输入读钩子的 JSON。输出会被注入 agent 的上下文；任何错误都不影响 agent（不输出、退出码 0）。
     post-compact 用来唤醒空闲的 AI：文字写到标准错误，退出码 2。"""
     from . import hooks  # noqa: PLC0415

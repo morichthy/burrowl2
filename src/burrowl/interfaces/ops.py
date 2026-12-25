@@ -929,10 +929,10 @@ def reading_note(ctx: Ctx,
 
 
 def _titled(ctx: Ctx, view: dict) -> dict:
-    """只给工作台的内容：agent 对话的标题（设计稿 18 D-35）、AI 当前的理解、可能漏登记的文件。"""
+    """只给工作台的内容：agent 对话的标题（设计稿 18 D-35）、AI 当前的理解、压缩摘要、可能漏登记的文件。"""
     if ctx.channel == "http":
         return ctx.ws.reading.with_titles(view)
-    for key in ("told_titles", "understandings", "maybe_files"):  # 当前的理解只给人看（D-53）
+    for key in ("told_titles", "understandings", "summaries", "maybe_files"):  # 当前的理解只给人看（D-53）
         view.pop(key, None)
     return view
 
@@ -957,6 +957,13 @@ def reading_file(ctx: Ctx, session_id: str, path: str,
     if ctx.channel != "http":
         raise BurrowlError("FORBIDDEN", "查看上下文文件只能由人在工作台里点击")
     return ctx.ws.reading.read_file(session_id, path, snapshot)
+
+
+@op("reading.summary", effect="user")
+def reading_summary(ctx: Ctx, session_id: str, summary_id: str) -> dict:
+    """查看一份压缩摘要的正文（客户端压缩后交给钩子的那份）；只给人看，不回到 AI 的上下文。"""
+    ctx.actor.require_human("查看压缩摘要")
+    return ctx.ws.reading.read_summary(session_id, summary_id)
 
 
 # ---------- agent ----------
@@ -1447,6 +1454,8 @@ SETTING_CHOICES = {
     "models.formula": ["none", "follow_layout"], "models.llm": ["none", "openai", "agent"],
     # 按需启动 MinerU（设计稿 05 D-19）
     "models.layout_launch": ["manual", "auto"],
+    # 是否保存客户端交给钩子的压缩摘要（设计稿 18 D-70）
+    "reading.compact_summary": ["on", "off"],
 }
 # 自由填写的设置项（设计稿 03 D-13）：外部引擎地址、burrowl 对引擎的地址、JWT 密钥（读取时不返回原文）
 SETTING_TEXT = {"viewer.onlyoffice_url", "viewer.onlyoffice_burrowl_url", "viewer.onlyoffice_secret",

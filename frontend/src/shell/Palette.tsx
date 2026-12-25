@@ -42,7 +42,7 @@ export const PAGE_COMMANDS: [string, string, string, string][] = [
 
 const SETTING_SECTIONS: [string, string][] = [
   ["set-extract", "抽取方式"], ["set-snapshot", "页面快照"], ["set-reading", "阅读"], ["set-models", "模型与引擎"],
-  ["set-agents", "Agent"], ["set-review", "复核"], ["set-index", "检索索引"], ["set-retrieval", "检索参数"], ["set-inspection", "巡检"], ["set-ui", "界面"],
+  ["set-agents", "Agent"], ["set-review", "复核"], ["set-sessions", "阅读会话"], ["set-index", "检索索引"], ["set-retrieval", "检索参数"], ["set-inspection", "巡检"], ["set-ui", "界面"],
 ];
 
 function staticCommands(extra: Command[]): Command[] {

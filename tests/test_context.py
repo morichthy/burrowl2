@@ -954,3 +954,43 @@ def test_client_without_hooks_is_reminded_once_after_resume(ws):
     first, steps, due, after = asyncio.run(run())
     assert "check_due" in due and "context_check" in due["check_due"]
     assert not any("check_due" in r for r in (first, steps, after))
+
+
+def test_compact_summary_is_kept_for_human_only(ws, ai, human):
+    """钩子交来的压缩摘要（D-70）：存一份给人看；AI 经 MCP 读不到；可以关掉；没绑定会话的不存。"""
+    secret = "摘要正文QX9"
+
+    async def opened(t):
+        return (await t("reading_open", purpose="核对泵压", agent_session="cc-1"))["session_id"]
+
+    sid = _tools(ws, opened)
+    http = _http(ws, human)
+    kept = lambda: call(http, "reading.get", {"session_id": sid})["summaries"]  # noqa: E731
+    hooks.run(ws, "compact-summary", {"session_id": "unknown", "compact_summary": secret})
+    assert kept() == []
+    hooks.run(ws, "pre-compact", {"session_id": "cc-1"})
+    assert hooks.run(ws, "post-compact", {"session_id": "cc-1", "compact_summary": secret + "一"})  # 存下，也照常唤醒
+    hooks.run(ws, "session-start", {"session_id": "cc-1", "source": "compact", "compact_summary": secret + "一"})
+    assert len(kept()) == 1  # 两条钩子交来同一份，只存一次
+    assert hooks.run(ws, "compact-summary", {"session_id": "cc-1", "summary": secret + "二"}) == ""
+    hooks.run(ws, "compact-summary", {"session_id": "cc-1", "summary": {"不是": "文字"}})
+    newest, first = kept()
+    assert newest["chars"] == len(secret) + 1 and "snapshot" not in newest
+    read = call(http, "reading.summary", {"session_id": sid, "summary_id": first["id"]})
+    assert read["text"] == secret + "一" and not read["truncated"]
+    with pytest.raises(BurrowlError):
+        call(http, "reading.summary", {"session_id": sid, "summary_id": "evt_x"})
+
+    async def leaks(t):
+        ids = [e["id"] for e in await t("session_events", session_id=sid)]
+        out = [await t("reading_get", session_id=sid), await t("reading_resume", session_id=sid),
+               await t("context_get", reading_session=sid)]
+        return out + [await t("entry_get", id=i, reading_session=sid) for i in ids]
+    out = _tools(ws, leaks)
+    assert secret not in json.dumps(out, ensure_ascii=False) and "summaries" not in out[0]
+    from burrowl.interfaces.mcp import visible_ops
+    assert "reading.summary" not in {s.name for s in visible_ops()}
+
+    call(http, "settings.set", {"values": {"reading.compact_summary": "off"}})
+    hooks.run(ws, "compact-summary", {"session_id": "cc-1", "compact_summary": secret + "三"})
+    assert len(kept()) == 2

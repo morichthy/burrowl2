@@ -10,6 +10,7 @@ agent 自己的文件。只有约定全文与材料索引会回到 AI 的上下�
 - `context.files`：上下文文件清单的登记、撤销、确认（带指纹；handoff、plan、progress 三类带内容快照）；
 - `context.check`：边界之后 AI 的核对（冲突进人的待处理队列）；`context.dismiss`：人忽略一条冲突；
   `context.seen`：AI 拉取了人改后的约定；`context.nudge`：压缩后没核对，已要求 AI 补做一次；
+  `context.summary`：钩子交来的压缩摘要，正文存 blobs，只给人看；
 - AI 当前的理解随 `context.check` / `context.update` 提交，正文存进 blobs，事件里只留指纹：
   这样 AI 从任何列事件的工具都读不回来（D-53）；
 - `reading.note`：设计稿 13 的旧笔记，读时并入（D-26）。
@@ -316,7 +317,8 @@ class ReadingService:
                     "human_order": 0, "files_confirmed_order": 0, "opened_order": 0, "seen_by": {},
                     "agent": None, "agent_session": None, "agent_sessions": [],
                     "agent_titles": {}, "legacy_handoff": None, "attaches": [],
-                    "confirmed": {}, "dropped": [], "uses": {}, "understandings": [], "nudged": set()}
+                    "confirmed": {}, "dropped": [], "uses": {}, "understandings": [], "nudged": set(),
+                    "summaries": []}
         for e in self._events(session_id):
             op, d = e["op"], ((e["data"] or {}).get("input") or {})
             if d.get("understanding"):
@@ -361,6 +363,10 @@ class ReadingService:
                                      "files_confirmed": bool(d.get("files_confirmed")), "note": d.get("note")})
                 if d.get("files_confirmed"):
                     st["files_confirmed_at"], st["files_confirmed_order"] = e["created_at"], e["order"]
+            elif op == "context.summary":
+                st["summaries"].append({"id": e["id"], "at": e["created_at"], "order": e["order"],
+                                        "agent_session": d.get("agent_session"), "chars": d.get("chars"),
+                                        "truncated": bool(d.get("truncated")), "snapshot": d["summary"]["snapshot"]})
             elif op == "context.nudge":
                 st["nudged"].add((d.get("boundary"), d.get("via")))
             elif op == "context.rename":
@@ -1012,6 +1018,32 @@ class ReadingService:
                            **({"agent_session": agent_session} if agent_session else {})})
         return {"session_id": sid, "id": event["id"]}
 
+    def keep_summary(self, actor: Actor, session_id: str, text: str, agent_session: str | None = None) -> bool:
+        """存下客户端交给钩子的压缩摘要（D-70）：正文存 blobs、事件里只留指纹，只给人看，不回到 AI。
+        设置 reading.compact_summary=off 时不存；同一份由两个钩子交来时只存一次。"""
+        text = text.strip()
+        if not text or (self.ws.config.get("reading") or {}).get("compact_summary") == "off":
+            return False
+        sid = self.resolve(session_id)
+        raw = text.encode()
+        snapshot = self.ws.blobs.put(raw[:LIVE_MAX_BYTES].decode("utf-8", errors="ignore").encode())
+        kept = self.state(sid)["summaries"]
+        if kept and kept[-1]["snapshot"] == snapshot:
+            return False
+        self._log(Actor(actor.id, "system", sid), "context.summary",
+                  {"summary": {"snapshot": snapshot}, "chars": len(text),
+                   **({"truncated": True} if len(raw) > LIVE_MAX_BYTES else {}),
+                   **({"agent_session": agent_session} if agent_session else {})})
+        return True
+
+    def read_summary(self, session_id: str, summary_id: str) -> dict:
+        """一份压缩摘要的正文。只给工作台。"""
+        for s in self.state(self.resolve(session_id))["summaries"]:
+            if s["id"] == summary_id:
+                return {"id": s["id"], "at": s["at"], "truncated": s["truncated"],
+                        "text": self.ws.blobs.get(s["snapshot"]).decode("utf-8", errors="replace")}
+        raise BurrowlError("NOT_FOUND", "没有这份压缩摘要", {"id": summary_id})
+
     def by_agent_session(self, agent_session: str, actor_id: str | None = None) -> str | None:
         """这个 agent 会话最近打开或接回的阅读会话；给了 actor_id 时只看同一 AI 身份的。"""
         rows = self._q(f"{EVENTS_WITH_ROW} WHERE e.op IN ('reading.open', 'reading.resume') "
@@ -1192,6 +1224,8 @@ class ReadingService:
                                 "dropped": [d for d in state["dropped"] if d["key"] not in state["items"]]},
                 "materials": self.materials.items(state, reads_rows, written),
                 "understandings": self.understandings(state),
+                "summaries": [{k: s[k] for k in ("id", "at", "chars", "truncated")}
+                              for s in reversed(state["summaries"])],
                 "status": self._status(state), "pending": self.pending(state),
                 "files": self._files_view(state), "maybe_files": self.maybe_files(sid, state),
                 "reports": reports,
