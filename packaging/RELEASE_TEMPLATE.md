@@ -27,13 +27,13 @@
 
 安装程序结束时也会显示这段话，并填好本机路径。AI 不能运行命令时，你自己运行 `burrowl agent-setup --guide`，把输出贴给它。
 
-步骤会按客户端的情况处理：有没有钩子、支不支持 Skill、有没有说明文件（用户级、只有项目里的、只能填系统提示词、都没有）。全文见 [docs/AGENT_INSTALL.md](https://github.com/morichthy/burrowl2/blob/main/docs/AGENT_INSTALL.md)。
+步骤会按客户端的情况处理：有没有钩子、支不支持 Skill、有没有说明文件（用户级、只有项目里的、只能填系统提示词、都没有）。客户端不支持压缩后自动核对时，AI 会明确告诉你差在哪、要你做什么。全文见 [docs/AGENT_INSTALL.md](https://github.com/morichthy/burrowl2/blob/main/docs/AGENT_INSTALL.md)。
 
 ### 升级
 
 1. 解压程序包，运行 `setup.cmd`，会装到上次的位置；模型、数据、登记过的 Skill 和用户级说明文件自动保留或更新。
 2. 在工作台首页点"重启服务"，浏览器按 Ctrl+F5；重启 AI 客户端的 burrowl MCP 服务。
-3. 以前没有接入说明文件或钩子，或者规则是粘贴进系统提示词、写在项目说明文件里的：把上面那段话再发给 AI 一次。
+3. 以前没有接入说明文件或钩子，接入步骤里的钩子有变化，或者规则是粘贴进系统提示词、写在项目说明文件里的：把上面那段话再发给 AI 一次。
 
 ### 已知限制
 

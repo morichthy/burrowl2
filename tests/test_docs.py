@@ -75,7 +75,7 @@ def test_agent_install_guide_is_complete(tmp_path, monkeypatch):
     """给 AI 的接入步骤：占位符全部填上，示例 JSON 与脚本合法；发布说明和安装程序指向同一条命令。"""
     import json  # noqa: PLC0415
 
-    from burrowl.interfaces import agent_setup, install  # noqa: PLC0415
+    from burrowl.interfaces import agent_setup, hooks, install  # noqa: PLC0415
 
     root = tmp_path / "有 空格"
     (root / "bin").mkdir(parents=True)
@@ -85,8 +85,15 @@ def test_agent_install_guide_is_complete(tmp_path, monkeypatch):
     assert set(re.findall(r"\{\{[^}]*\}\}", text)) == {"{{…}}"}  # 只剩开头解释占位符的那两处
     blocks = [json.loads(b) for b in re.findall(r"```json\n(.*?)```", text, re.S)]
     assert blocks[0] == install.mcp_config()
-    hook = blocks[1]["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-    assert hook == f'"{(root / "bin" / "burrowl.cmd").as_posix()}" hook session-start'
+    configured = blocks[1]["hooks"]
+    for name, event in {"SessionStart": "session-start", "PreCompact": "pre-compact", "PostCompact": "post-compact",
+                        "UserPromptSubmit": "prompt", "Stop": "stop"}.items():
+        hook = configured[name][0]["hooks"][0]  # 程序 + 参数，不经过 shell：PowerShell 与 Git Bash 都能跑
+        assert hook["command"] == sys.executable and hook["args"][-2:] == ["hook", event]
+        assert hook.get("asyncRewake", False) is (event == "post-compact")
+    assert set(hooks.EVENTS) == {c[0]["hooks"][0]["args"][-1] for c in configured.values()}
+    assert f'"{(root / "bin" / "burrowl.cmd").as_posix()}" hook' in text
+    assert "不支持自动核对" in text  # 不支持的客户端要明确告诉用户
     compile(re.search(r"```python\n(.*?)```", text, re.S)[1], "wrapper", "exec")
     for flag in ("--file", "--print", "--project"):
         assert flag in text

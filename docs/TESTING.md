@@ -49,6 +49,7 @@
 - **MCP 失败返回**（`tests/test_interfaces.py`）：业务错误、缺参数、参数类型错都是 isError=false 的 `ok:false` 结果，带错误码与逐项路径；成功结果不含 `error`。
 - **阅读会话归属**（`tests/test_context.py`、`test_interfaces.py`）：一个 MCP 进程里几个任务交替、并行调用互不混入；没指明会话时拒绝且什么都不写；AI 没看到的改动不能被它盖掉；先后不依赖时间戳。
 - **不绑定某一家 agent**（`tests/test_context.py`）：没有钩子、不认得的 MCP 客户端只凭工具返回的提示能走通；只写调用者自己的说明文件。测试不能只用 Claude Code、Codex 的名字。
+- **压缩后的核对**（`tests/test_context.py`、`tests/test_docs.py`）：同一次压缩最多要求一次，没绑定阅读会话的对话不输出。改钩子的输出、退出码或接入示例时，要在真实客户端程序里跑一次（可以用本机假模型服务），不能只在终端里跑命令。
 - **阅读会话的内容边界**（`tests/test_context.py`、`test_docs.py`）：完整内容只在打开、接回、压缩后给，且有长度上限；AI 当前的理解经任何 MCP 工具都读不回来；AI 不能替人确认；项目说明文件不自动写、不自动刷新；交互规则与 RULES 第 8 节逐字相同。
 - **安装**：试装不能改用户 PATH、`BURROWL_ROOT` 和开始菜单快捷方式（2026-11-05 事故，见 DEVELOPMENT_HISTORY H-07）。
 - **模型分离**（`tests/test_packaging.py`）：更新包不含任何模型；完整包含 `models-pack.json` 声明的全部文件；安装时已相同的文件不重写、不同的被修复、包外的模型目录不动。

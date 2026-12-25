@@ -31,6 +31,13 @@ RECHECK = (
     "4. 用 context_check 提交：冲突（没有也提交）、files_confirmed、understanding（你当前的理解）。",
 )
 
+CHECK_NOW = ("burrowl：上下文压缩过，这个任务的阅读会话 {sid} 还没有核对。现在先核对，再继续：按接回后的核对步骤对照约定和文件清单，"
+             "调用 context_check(reading_session=\"{sid}\", conflicts=[…], files_confirmed=…, understanding={{doing, progress, "
+             "assumptions, unsure}})。上下文里没有约定和核对步骤时，先调用 reading_resume(session_id=\"{sid}\", reason=\"compact\")。"
+             "核对完用一两句告诉用户结果；用户没有新要求时不要另开新工作。")
+MISSING_UNDERSTANDING = ("这次核对没有说明你当前的理解。请再调用一次 context_check，带 understanding={doing, progress, assumptions, "
+                         "unsure}：如实写，没把握的写进 unsure；它只给用户看。")
+
 FULL = f"""**会话号**
 - 每次调用都带 `reading_session=你的会话号`：几个任务可能共用一个 MCP 连接，burrowl 只认这个号。把它连同目的记进你的任务列表或进度文件。命令行调用用 `--reading-session`。
 - 返回 `SESSION_REQUIRED` 表示**没有执行**：带上自己的会话号重试；忘了用 `reading_list` 按目的找，不要猜。返回的 `purpose` 不是你的任务，说明填错了号，停下来核对。
@@ -63,6 +70,7 @@ FULL = f"""**会话号**
 
 **压缩、恢复之后**
 - 没有钩子时不会有人告诉你压缩过：发现前文只剩摘要、记不清会话号，或用户说"接着上次"，就先 `reading_resume`，按返回的核对步骤做。
+- 收到"还没有核对"的要求，或返回里有 `check_due`、`missing` 时，立即补做，再继续原来的事。
 - 继续查资料或做记录前，重新读对应的 Skill（burrowl-read / burrowl-work）。
 """
 

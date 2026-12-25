@@ -214,3 +214,14 @@ it("没写成判断或要点的教训可以复制长期留存的提示", async (
   expect(await screen.findByText(/还没写成判断或要点：L-1/)).toBeTruthy();
   expect(keepPrompt("ses_A", detail().working_set.items.slice(1))).toContain("L-1 压力表要等 5 分钟稳定");
 });
+
+it("没收到过钩子的客户端：提示压缩后不会自动核对；收到过的不提示", async () => {
+  vi.mocked(call).mockResolvedValue(detail({ agent_session: null, reports: [] }));
+  const { unmount } = render(<Reading sessionId="ses_A" />);
+  expect(await screen.findByText(/压缩后不会自动核对/)).toBeTruthy();
+  unmount();
+  vi.mocked(call).mockResolvedValue(detail({ agent_session: "cc-1", reports: [] }));
+  render(<Reading sessionId="ses_A" />);
+  await screen.findByText(/最后活动/);
+  expect(screen.queryByText(/压缩后不会自动核对/)).toBeNull();
+});

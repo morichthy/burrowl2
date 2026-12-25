@@ -28,7 +28,7 @@ burrowl 不知道你是哪个客户端：你的 MCP 配置写在哪、从哪里�
 | MCP 服务登记在哪个文件或界面，格式是 JSON、TOML 还是别的；支不支持 stdio | 第 2 步（必需） |
 | 支不支持 Skill（`SKILL.md`），从哪个目录读 | 第 3 步 |
 | 哪个说明文件**每次对话都加载、压缩后仍在**：先找用户级的，再找不入库的个人文件，最后才是项目文件 | 第 4 步 |
-| 有没有钩子（hook）；有哪些事件；标准输入给什么；标准输出会不会放进你的上下文 | 第 5 步 |
+| 有没有钩子（hook）；有哪些事件；标准输入给什么；输出会不会放进你的上下文；**压缩后能不能唤醒空闲的你；回答结束时能不能让你继续** | 第 5 步 |
 
 查完把结果和打算做的改动列成一张表给用户，等用户同意。
 
@@ -70,41 +70,67 @@ burrowl 不知道你是哪个客户端：你的 MCP 配置写在哪、从哪里�
 
 ## 第 5 步 装钩子（客户端支持时）
 
-把三条命令配到对应的时机，能配几条配几条：
+**目标**：上下文压缩后，你不用人提醒就马上核对约定，并写下当前的理解。能做到哪一级取决于客户端，先对照这张表定级，把结果告诉用户：
 
-| 时机 | 命令 | 没有这个时机时 |
-|---|---|---|
-| 会话开始、恢复、压缩后 | `{{burrowl}} hook session-start` | 靠第 4 步的规则让你自己接回 |
-| 压缩前 | `{{burrowl}} hook pre-compact` | 不影响：`session-start` 会补记 |
-| 用户发消息时 | `{{burrowl}} hook prompt` | 用户改了约定时，你下次调用 burrowl 才会知道 |
+| 级别 | 客户端要有什么 | 效果 | 配哪些 |
+|---|---|---|---|
+| A 自动核对 | 压缩后的钩子能**唤醒空闲的 AI**（Claude Code 的 `asyncRewake`） | 压缩一结束你就自己开始核对，不用等用户发消息 | 下表五条全配 |
+| B 结束前补做 | 回答结束的钩子能**让 AI 继续**（如 Codex 的 `Stop`） | 等到你下一次回答；跳过了核对，会在回答结束前要求补做一次 | 除 `post-compact` 外都配 |
+| C 只放回内容 | 只有会话开始、压缩后或发消息的钩子 | 压缩后约定和核对步骤会回到你的上下文，做不做靠你自觉 | 有哪个配哪个 |
+| D 没有钩子 | 都没有，或钩子里拿不到对话号 | **不支持自动核对**：靠第 4 步的规则；你接回后没核对就做别的，burrowl 的返回里会提醒一次 | 跳过这一步 |
+
+级别以你当前版本的官方文档为准，不要按客户端名字猜。**不是 A 级时必须告诉用户**，用第 6 步的说法。
+
+| 时机 | 事件 | 输出 | 没有这个时机时 |
+|---|---|---|---|
+| 会话开始、恢复、压缩后 | `session-start` | 标准输出：放进你的上下文 | 靠第 4 步的规则让你自己接回 |
+| 压缩前 | `pre-compact` | 没有输出 | `session-start` 会补记；两条都没有时，`stop` 不会要求补做 |
+| 压缩后，唤醒空闲的 AI | `post-compact` | 标准错误，退出码 2 | 降为 B 级 |
+| 用户发消息时 | `prompt` | 标准输出：放进你的上下文 | 用户改了约定时，你下次调用 burrowl 才会知道 |
+| 回答结束时 | `stop` | 平时没有输出；该补做时是 `{"decision": "block", "reason": "…"}` | 降为 C 级 |
+
+命令用"程序 + 参数"的写法，不经过 shell：
+
+```
+{{python}} -X utf8 -P -m burrowl.interfaces.cli hook <事件>
+```
+
+客户端只收一整行命令、由 shell 执行时，先查清用哪个 shell：Git Bash 写 `{{burrowl}} hook <事件>`（路径含空格要加引号）；PowerShell 里路径带引号时，前面要加 `&`，不加会语法报错。两种 shell 都**不要写裸名 `burrowl`**：可能找不到，而且不会报错。
 
 对照你的客户端：
 
-- **标准输入是 JSON，含对话号，标准输出进上下文**：直接配。对话号认 `session_id`、`sessionId`、`thread_id`、`conversation_id`；起因认 `source` 或 `trigger`，取 `startup`、`resume`、`compact`、`fork`、`clear`。
-- **字段名不同，或要求输出是 JSON**：写一个转换脚本，见下。
-- **标准输出不进上下文**：只配压缩前那条，另两条没有用。
+- **标准输入是 JSON，含对话号**：直接配。对话号认 `session_id`、`sessionId`、`thread_id`、`conversation_id`；起因认 `source` 或 `trigger`，取 `startup`、`resume`、`compact`、`fork`、`clear`。
+- **字段名不同，或要求别的输出格式**：写一个转换脚本，见下。
+- **标准输出不进上下文**：不配 `session-start` 和 `prompt`，没有用。
 - **没有对话号**：不要配，也不要编一个固定的号，否则所有对话会串到同一个阅读会话。
-- **没有钩子**：跳过这一步。
+- **`post-compact` 只在客户端能唤醒空闲 AI 时配**：否则用户只会看到一条钩子报错。
+- 客户端对钩子输出有上限的，设到不低于 1 万字。
 
-Windows 上写完整路径，不要写裸名 `burrowl`：有的客户端用 Git Bash 运行钩子，找不到它，而且不会报错。路径含空格时加引号；用 PowerShell 运行的，在引号前加 `&`。输出最长接近 1 万字，客户端对钩子输出有上限的，设到不低于这个数。
-
-Claude Code 的写法（用户级 `settings.json`，合并进已有的 `hooks`，不要覆盖）：
+**A 级示例：Claude Code**（用户级 `settings.json`，合并进已有的 `hooks`，不要覆盖别人的；已有 burrowl 的旧条目直接替换）：
 
 ```json
 {
   "hooks": {
-    "SessionStart": [{ "hooks": [{ "type": "command", "command": "{{burrowl_json}} hook session-start" }] }],
-    "PreCompact": [{ "hooks": [{ "type": "command", "command": "{{burrowl_json}} hook pre-compact" }] }],
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "{{burrowl_json}} hook prompt" }] }]
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "{{python_json}}", "args": ["-X", "utf8", "-P", "-m", "burrowl.interfaces.cli", "hook", "session-start"] }] }],
+    "PreCompact": [{ "hooks": [{ "type": "command", "command": "{{python_json}}", "args": ["-X", "utf8", "-P", "-m", "burrowl.interfaces.cli", "hook", "pre-compact"] }] }],
+    "PostCompact": [{ "hooks": [{ "type": "command", "command": "{{python_json}}", "args": ["-X", "utf8", "-P", "-m", "burrowl.interfaces.cli", "hook", "post-compact"], "asyncRewake": true }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "{{python_json}}", "args": ["-X", "utf8", "-P", "-m", "burrowl.interfaces.cli", "hook", "prompt"] }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "{{python_json}}", "args": ["-X", "utf8", "-P", "-m", "burrowl.interfaces.cli", "hook", "stop"] }] }]
   }
 }
 ```
 
-转换脚本示例（Python；改成你的客户端的字段名，存到用户的配置目录，不要放进 burrowl 的安装目录，升级会清掉）：
+版本较旧、文档里没有 `args`、`PostCompact` 或 `asyncRewake` 的：不配 `post-compact`，按 B 级处理，或请用户先升级客户端。
+
+**B 级：Codex**：按它的官方文档把 `session-start`、`pre-compact`、`prompt`、`stop` 分别配到 `SessionStart`、`PreCompact`、`UserPromptSubmit`、`Stop`；输出格式不用转换。配好后可能要用户在客户端里信任这些钩子才会运行。
+
+**其他客户端**：把上面五个事件对到它的时机，再看输出：能"放进上下文"的配前两类，能"阻止结束、让 AI 继续"的配 `stop`。要求别的字段时用转换脚本改写。
+
+转换脚本示例（Python；改成你的客户端的字段名；`stop` 的输出本身是 JSON，要另外改写成客户端表示"继续"的格式。存到用户的配置目录，不要放进 burrowl 的安装目录，升级会清掉）：
 
 ```python
 import json, os, subprocess, sys
-event = sys.argv[1]                                  # session-start / pre-compact / prompt
+event = sys.argv[1]                                  # session-start / pre-compact / prompt / stop
 data = json.loads(sys.stdin.buffer.read() or b"{}")
 payload = {"session_id": data.get("chatId"), "source": data.get("reason", "")}   # ← 换成你的字段名
 cmd = [r"{{python}}", "-m", "burrowl.interfaces.cli", "hook", event]
@@ -118,7 +144,7 @@ if text:                                             # ← 换成你的客户端
 ## 第 6 步 验证，然后告诉用户
 
 1. **MCP**：重启后调用 `system_status`，能返回数据目录就通了。
-2. **钩子命令**：把 `{"session_id": "install-test", "source": "startup"}` 存成文件，用管道传给 `session-start`（Git Bash：`cat in.json | {{burrowl}} hook session-start`；不要用 `< in.json`，经 `.cmd` 启动器会读不到），应输出以"burrowl：本 agent 会话号 install-test"开头的一段话。这个检查不写入任何记录。
+2. **钩子命令**：把 `{"session_id": "install-test", "source": "startup"}` 用管道传给第 5 步 `session-start` 那条命令，应输出以"burrowl：本 agent 会话号 install-test"开头的一段话；同样试 `stop` 和 `post-compact`，应该没有输出、退出码 0。这个检查不写入任何记录。不要用 `< 文件` 传给 `burrowl.cmd`，经启动器会读不到。
 3. **钩子有没有进上下文**：新开一个对话，看开头有没有这样一段话。
 4. **交互规则**：新开一个对话，看上下文里有没有"burrowl 阅读会话的交互规则（版本 N"。没有就说明写的文件不会被加载，回到第 4 步换一种。
 
@@ -130,12 +156,22 @@ if text:                                             # ← 换成你的客户端
 |---|---|
 | Skill | 你只按 MCP 自带的基本要求记录，写法没那么完整 |
 | 交互规则和钩子都没有 | 压缩后你可能忘记接回，要用户提醒 |
-| 有规则、没有钩子 | 压缩后靠你自己发现并接回 |
+| 有规则、没有钩子（D 级） | 压缩后靠你自己发现并接回 |
+
+**压缩后的核对做到哪一级，照下面的意思告诉用户**：
+
+- **A 级**："压缩后我会自动核对并写下当前的理解，会多跑一轮，多用一些 token。"
+- **B 级**："这个客户端不能在压缩后自动开始核对。你发下一条消息后我会核对；漏了的话，回答结束前会补做。"
+- **C 级**："这个客户端只能把约定放回给我，不能保证我一定核对。要紧的任务，压缩后请说一句'先核对'。"
+- **D 级**："**这个客户端不支持自动核对**（说明原因：没有钩子，或钩子里没有对话号）。发现我忘了前文时，请在工作台的会话页点'复制"接回会话"提示'发给我。"
+
+客户端以后加了这类功能，再让你重做第 5 步即可。
 
 ## 升级之后
 
-运行新版 `setup.cmd` 会自动更新：程序、登记过的 Skill 目录、用户级说明文件里的那一段。钩子不用改。需要另外做的：
+运行新版 `setup.cmd` 会自动更新：程序、登记过的 Skill 目录、用户级说明文件里的那一段。需要另外做的：
 
+- 2.8.0 及以前配的钩子：按第 5 步改成"程序 + 参数"的写法，补上 `post-compact` 和 `stop`。旧的三条仍能用，但没有自动核对；电脑上没有 Git Bash 时，旧写法可能一直没有运行；
 - 重启客户端的 burrowl MCP 服务，并在工作台点"重启服务"；
 - 2.7.0 及以前登记的 MCP，`env` 里没有 `PYTHONSAFEPATH`，补上 `"PYTHONSAFEPATH": "1"`；
 - 粘贴在系统提示词里的，用 `--print` 重新取出并替换；

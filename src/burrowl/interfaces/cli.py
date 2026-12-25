@@ -20,7 +20,7 @@
                                                         （在 cmd / PowerShell 里容易被拆坏，建议用前三种）
                                         以 AI 身份（BURROWL_ACTOR_ID=ai:…）调用时加 --reading-session ses_…
     burrowl ops                         列出操作
-    burrowl hook <事件>                  agent 钩子入口（session-start / pre-compact / prompt），从标准输入读 JSON
+    burrowl hook <事件>                  agent 钩子入口（事件见 hooks.EVENTS），从标准输入读 JSON
     burrowl agent-setup                 把阅读会话的交互规则写进 agent 的说明文件（设计稿 18 D-23、D-36）；
                                         任何 agent 都可以用 --file <说明文件> --agent <客户端名>，或 --print 取文字
     burrowl skills install <目录>       把 Skill 装到 agent 客户端的 Skill 目录
@@ -341,8 +341,9 @@ def upgrade_cmd():
 
 @app.command("hook")
 def hook_cmd(event: str, data: str | None = DATA):
-    """agent 钩子的通用入口（设计稿 18 D-25）：session-start / pre-compact / prompt，从标准输入读钩子的 JSON。
-    输出会被注入 agent 的上下文；任何错误都不影响 agent（不输出、退出码 0）。"""
+    """agent 钩子的通用入口（设计稿 18 D-25）：session-start / pre-compact / post-compact / prompt / stop，
+    从标准输入读钩子的 JSON。输出会被注入 agent 的上下文；任何错误都不影响 agent（不输出、退出码 0）。
+    post-compact 用来唤醒空闲的 AI：文字写到标准错误，退出码 2。"""
     from . import hooks  # noqa: PLC0415
     if event not in hooks.EVENTS:
         raise typer.BadParameter("事件取 " + " / ".join(hooks.EVENTS))
@@ -356,6 +357,9 @@ def hook_cmd(event: str, data: str | None = DATA):
             ws.close()
     except Exception:  # noqa: BLE001 - 钩子失败不能挡住 agent
         return
+    if text and event == "post-compact":
+        sys.stderr.write(text + "\n")
+        raise typer.Exit(2)
     if text:
         sys.stdout.write(text + "\n")
 

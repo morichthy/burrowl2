@@ -161,8 +161,12 @@ def _tool(pool: WorkspacePool, spec: OpSpec):
             # 设计稿 18 D-21：人改了约定、AI 还没拉取时带一行提示（事件触发，不是每次都带）
             with ctx.ws.lock:
                 notice = ctx.ws.reading.notice(ctx.actor)
+                # 接回后没核对就做别的：提醒一次（D-68），没有钩子的客户端也有
+                due = not spec.name.startswith(("reading.", "context.")) and ctx.ws.reading.check_due(sid, "call")
             if notice:
                 result["notice"] = notice
+            if due:
+                result["check_due"] = reading_rules.CHECK_NOW.format(sid=ctx.ws.reading.resolve(sid))
         return result
 
     async def tool(**kwargs: Any) -> Any:

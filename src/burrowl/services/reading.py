@@ -9,7 +9,7 @@ agent 自己的文件。只有约定全文与材料索引会回到 AI 的上下�
 - `context.confirm`：人确认一项约定的当前文字；
 - `context.files`：上下文文件清单的登记、撤销、确认（带指纹；handoff、plan、progress 三类带内容快照）；
 - `context.check`：边界之后 AI 的核对（冲突进人的待处理队列）；`context.dismiss`：人忽略一条冲突；
-  `context.seen`：AI 拉取了人改后的约定；
+  `context.seen`：AI 拉取了人改后的约定；`context.nudge`：压缩后没核对，已要求 AI 补做一次；
 - AI 当前的理解随 `context.check` / `context.update` 提交，正文存进 blobs，事件里只留指纹：
   这样 AI 从任何列事件的工具都读不回来（D-53）；
 - `reading.note`：设计稿 13 的旧笔记，读时并入（D-26）。
@@ -45,6 +45,7 @@ KIND_ORDER = list(KINDS)
 FILE_KINDS = ("rules", "memory", "plan", "progress", "handoff", "transcript", "other")
 SNAPSHOT_KINDS = ("handoff", "plan", "progress")
 REASONS = ("compact", "resume", "restart", "unknown")
+NOT_COMPACTION = ("resume", "restart", "clear", "unknown")  # 边界的起因里不是压缩的
 UNDERSTANDING = ("doing", "progress", "assumptions", "unsure")  # AI 当前的理解：在做什么、做到哪、依据的假设、没把握的
 UNDERSTANDING_MAX = 600
 WATCHED = ("rules", "plan", "progress", "handoff")  # 在这些文件的目录里找可能漏登记的
@@ -300,7 +301,7 @@ class ReadingService:
         last = state["boundaries"][-1] if state["boundaries"] else None
         after = [e for e in self._events(sid) if last and e["order"] > last["order"] and e["op"] != "context.seen"]
         if not last or after or self._last_read(sid).get("last_read") != last["last_read"]:
-            self.compact(actor, sid, reason)
+            self.compact(actor, sid, reason, agent_session)
         if state["human_version"] > self.seen_by(state, agent_session):
             self._log(Actor(actor.id, "system", sid), "context.seen",
                       {"version": state["version"], **({"agent_session": agent_session} if agent_session else {})})
@@ -315,7 +316,7 @@ class ReadingService:
                     "human_order": 0, "files_confirmed_order": 0, "opened_order": 0, "seen_by": {},
                     "agent": None, "agent_session": None, "agent_sessions": [],
                     "agent_titles": {}, "legacy_handoff": None, "attaches": [],
-                    "confirmed": {}, "dropped": [], "uses": {}, "understandings": []}
+                    "confirmed": {}, "dropped": [], "uses": {}, "understandings": [], "nudged": set()}
         for e in self._events(session_id):
             op, d = e["op"], ((e["data"] or {}).get("input") or {})
             if d.get("understanding"):
@@ -342,7 +343,8 @@ class ReadingService:
                 st["boundaries"].append({"id": e["id"], "at": e["created_at"], "order": e["order"],
                                          "last_read": d.get("last_read"), "kind": op.split(".")[1],
                                          "reason": d.get("reason") or d.get("trigger") or "compact",
-                                         "version": d.get("version", st["version"]), "by": e["actor_id"]})
+                                         "version": d.get("version", st["version"]), "by": e["actor_id"],
+                                         "agent_session": d.get("agent_session")})
                 if op == "reading.resume":
                     st["ai_version"] = st["version"]
             elif op == "context.update":
@@ -359,6 +361,8 @@ class ReadingService:
                                      "files_confirmed": bool(d.get("files_confirmed")), "note": d.get("note")})
                 if d.get("files_confirmed"):
                     st["files_confirmed_at"], st["files_confirmed_order"] = e["created_at"], e["order"]
+            elif op == "context.nudge":
+                st["nudged"].add((d.get("boundary"), d.get("via")))
             elif op == "context.rename":
                 st["renamed"] = d.get("title") or None
             elif op == "context.confirm":
@@ -953,8 +957,34 @@ class ReadingService:
         if files_confirmed:
             self.files(self._as(actor, sid), confirm=True)  # 记下现在的指纹，否则页面一直显示"有变化"
         event = self._log(self._as(actor, sid), "context.check", data)
-        return {"session_id": sid, "id": event["id"], "conflicts": len(data["conflicts"]),
-                "pending_for_human": len(data["conflicts"])}
+        out = {"session_id": sid, "id": event["id"], "conflicts": len(data["conflicts"]),
+               "pending_for_human": len(data["conflicts"])}
+        state = self.state(sid)
+        since = state["boundaries"][-1]["order"] if state["boundaries"] else 0
+        if not any(u["order"] > since for u in state["understandings"]):
+            out["missing"] = reading_rules.MISSING_UNDERSTANDING  # 漏写当场提示，不依赖钩子（D-68）
+        return out
+
+    def check_due(self, session_id: str, via: str, agent_session: str | None = None) -> bool:
+        """压缩后还没核对，需要要求 AI 补做（D-67）。同一次压缩、同一条途径只要求一次：返回 True 时已记下。
+        via=stop（回答结束的钩子）只看压缩，
+        没写"当前的理解"也算没做完；via=call（MCP 返回里提醒）也看 AI 自己接回的。"""
+        sid = self.resolve(session_id)
+        if not self._q("SELECT 1 FROM events WHERE session_id = ? "
+                       "AND op IN ('reading.compact', 'reading.resume') LIMIT 1", (sid,)):
+            return False
+        state = self.state(sid)
+        last = next((b for b in reversed(state["boundaries"])
+                     if via == "call" or b["reason"] not in NOT_COMPACTION), None)
+        if not last or (last["id"], via) in state["nudged"]:
+            return False
+        if agent_session and last["agent_session"] and agent_session != last["agent_session"]:
+            return False  # 压缩的是接在同一个阅读会话上的另一个对话
+        done = [state["checks"]] if via == "call" else [state["checks"], state["understandings"]]
+        if all(any(x["order"] > last["order"] for x in rows) for rows in done):
+            return False
+        self._log(Actor("system:nudge", "system", sid), "context.nudge", {"boundary": last["id"], "via": via})
+        return True
 
     def dismiss(self, actor: Actor, session_id: str, check_id: str, index: int) -> dict:
         actor.require_human("忽略约定冲突")
@@ -973,11 +1003,13 @@ class ReadingService:
         self._log(actor, "context.rename", {"session": sid, "title": _clip(title, 200)})
         return {"session_id": sid, "title": self.state(sid)["title"]}
 
-    def compact(self, actor: Actor, session_id: str, trigger: str | None = None) -> dict:
+    def compact(self, actor: Actor, session_id: str, trigger: str | None = None,
+                agent_session: str | None = None) -> dict:
         """钩子记下的上下文边界（执行者 system:hook）；trigger 是起因。"""
         sid = self.resolve(session_id)
         event = self._log(Actor(actor.id, "system", sid), "reading.compact",
-                          {"trigger": trigger or "auto", **self._last_read(sid)})
+                          {"trigger": trigger or "auto", **self._last_read(sid),
+                           **({"agent_session": agent_session} if agent_session else {})})
         return {"session_id": sid, "id": event["id"]}
 
     def by_agent_session(self, agent_session: str, actor_id: str | None = None) -> str | None:

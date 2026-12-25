@@ -163,6 +163,11 @@ function ReadingDetail({ sessionId }: { sessionId: string }) {
           </span>
           <button type="button" className="small" onClick={() => void copyText(openPrompt(sid), "已复制给 AI 的提示")}>复制"接回会话"提示</button>
         </p>
+        {!view.agent_session && !view.reports.some((r: any) => r.kind === "compact") && (
+          <p className="muted small-text">
+            没有收到这个 AI 客户端的钩子：上下文压缩后不会自动核对。发现它只剩摘要、忘了约定时，把上面的"接回会话"提示复制给它；客户端支持钩子的，让 AI 按 <code>burrowl agent-setup --guide</code> 第 5 步配置。
+          </p>
+        )}
         <SessionLinks view={view} />
       </Panel>
 

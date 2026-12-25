@@ -144,19 +144,23 @@ burrowl 按 MCP 客户端报的名字判断是谁，只动调用者自己的文�
 | 材料 | 读过、引用过、搜过什么，各自支撑什么；标出压缩后还没重读的 | 只给索引，用到时再重读 |
 | agent 自己的文件 | 登记的计划、进度、交接等文件；你也可以登记 | 只给文件名单 |
 
-进展和计划由 agent 自己的摘要和文件管，burrowl 不另存一份。对话中途不会定时提醒 AI：它忘了登记文件或记约定时，你在会话页看到后自己补，或直接告诉它。
+进展和计划由 agent 自己的摘要和文件管，burrowl 不另存一份。除了压缩后的核对，对话中途不会提醒 AI：它忘了登记文件或记约定时，你在会话页看到后自己补，或直接告诉它。
 
-**钩子**：让 agent 在三个时机运行命令，标准输入给一段 JSON，把标准输出放进 AI 的上下文。对任何 agent 都一样：
+**钩子**：让 agent 在下面几个时机运行命令，标准输入给一段 JSON。客户端能配几条配几条：
 
 | 时机 | 命令 | 作用 |
 |---|---|---|
 | 会话开始、恢复、压缩后、分叉后 | `burrowl hook session-start` | 新对话提示怎么打开会话；恢复、压缩后放回交互规则、约定、材料索引 |
 | 压缩前 | `burrowl hook pre-compact` | 记一条上下文边界 |
+| 压缩后 | `burrowl hook post-compact` | 唤醒空闲的 AI，马上核对约定并写下当前的理解；只有能唤醒 AI 的客户端才配（如 Claude Code） |
 | 用户发消息时 | `burrowl hook prompt` | 平时不输出；人改过约定时提示 AI 拉取 |
+| 回答结束时 | `burrowl hook stop` | 压缩后还没核对时，让 AI 补做；每次压缩最多一次 |
+
+客户端不支持自动唤醒的，等你发下一条消息后核对；没有钩子的，压缩后要由你提醒 AI 接回（会话页有提示可复制）。接入时 AI 会告诉你它属于哪一种。
 
 JSON 里必须有 agent 的对话号（`session_id`、`sessionId`、`thread_id`、`conversation_id` 任一），可以有起因 `source`（`compact`、`resume`、`fork`、`clear`）。你的 agent 字段不同时，用一行脚本转一下即可，例如 `{"session_id": "abc", "source": "compact"}`。钩子出错不会影响 agent。
 
-**Windows 上钩子命令要写完整路径** `<安装根目录>/bin/burrowl.cmd`（正斜杠）：Claude Code 用 Git Bash 运行钩子，裸名 `burrowl` 找不到，而且静默失效。Claude Code 的 `settings.json` 写法、字段或输出格式不同时的转换脚本、怎样验证，都在 [docs/AGENT_INSTALL.md](docs/AGENT_INSTALL.md) 第 5、6 步。钩子在新开的 agent 会话里才生效。
+**Windows 上不要在钩子里写裸名 `burrowl`**：可能找不到，而且静默失效。优先用"程序 + 参数"的写法，不经过 shell；带引号的路径在 PowerShell 里要加 `&`。Claude Code 的 `settings.json` 写法、字段或输出格式不同时的转换脚本、怎样验证，都在 [docs/AGENT_INSTALL.md](docs/AGENT_INSTALL.md) 第 5、6 步。钩子在新开的 agent 会话里才生效。
 
 ```bash
 uv run burrowl call search query=压力 limit=5 --data D:/BurrowlData2/main

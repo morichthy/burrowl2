@@ -883,3 +883,74 @@ def test_rules_version_and_project_files(agent_home, tmp_path):
     loose = agent_home / "rules.md"
     assert agent_setup.add_file(str(loose), "x", project=True)["project"]
     assert agent_setup.refresh() == {"written": [], "present": [], "removed": []}
+
+
+# ---------- 压缩后的自动核对（设计稿 18 §I） ----------
+def test_stop_hook_asks_for_check_once_per_compaction(ws, ai):
+    stop = {"session_id": "cc-1", "stop_hook_active": True}  # 被唤醒的那一轮也是 True，不能据此跳过
+    assert hooks.run(ws, "stop", {"session_id": "unknown"}) == ""
+    ws.reading.open(ai, purpose="核对泵压", agent_session="cc-1")
+    assert hooks.run(ws, "stop", stop) == ""  # 没压缩过
+    hooks.run(ws, "session-start", {"session_id": "cc-1", "source": "resume"})
+    assert hooks.run(ws, "stop", stop) == ""  # 只是重新打开对话，不要求
+
+    hooks.run(ws, "pre-compact", {"session_id": "cc-1", "trigger": "manual"})
+    hooks.run(ws, "session-start", {"session_id": "cc-1", "source": "compact"})
+    ws.reading.resume(ai, ai.session_id, reason="compact", agent_session="cc-2")  # 同一阅读会话上的另一个对话
+    assert hooks.run(ws, "stop", stop) == ""
+    hooks.run(ws, "pre-compact", {"session_id": "cc-2", "trigger": "manual"})
+    out = json.loads(hooks.run(ws, "stop", {"session_id": "cc-2"}))
+    assert out["decision"] == "block" and ai.session_id in out["reason"] and "context_check" in out["reason"]
+    assert hooks.run(ws, "stop", {"session_id": "cc-2"}) == ""  # 只要求一次，不会卡住
+
+    hooks.run(ws, "pre-compact", {"session_id": "cc-2", "trigger": "auto"})
+    ws.reading.check(ai)
+    assert hooks.run(ws, "stop", {"session_id": "cc-2"})  # 核对了但没写理解，也要求补一次
+    hooks.run(ws, "pre-compact", {"session_id": "cc-2", "trigger": "auto"})
+    ws.reading.check(ai, understanding={"doing": "核对泵压"})
+    assert hooks.run(ws, "stop", {"session_id": "cc-2"}) == ""
+
+
+def test_post_compact_wakes_only_bound_conversations(ws, ai, monkeypatch):
+    from typer.testing import CliRunner
+
+    from burrowl.interfaces import cli
+    ws.reading.open(ai, purpose="核对泵压", agent_session="cc-1")
+    before = len(ws.reading.state(ai.session_id)["boundaries"])
+    run = lambda event, sid: CliRunner().invoke(  # noqa: E731
+        cli.app, ["hook", event, "--data", str(ws.root)], input=json.dumps({"session_id": sid}))
+    woken = run("post-compact", "cc-1")
+    assert woken.exit_code == 2 and ai.session_id in woken.stderr and woken.stdout == ""
+    assert len(ws.reading.state(ai.session_id)["boundaries"]) == before  # 只读，边界由另外两条记
+    for event, sid in (("post-compact", "unknown"), ("stop", "unknown"), ("stop", "cc-1")):
+        quiet = run(event, sid)
+        assert (quiet.exit_code, quiet.output) == (0, "")
+
+
+def test_missing_understanding_is_told_on_the_spot(ws, ai):
+    ws.reading.open(ai, purpose="核对泵压")
+    ws.reading.resume(ai, ai.session_id, reason="compact")
+    assert "understanding" in ws.reading.check(ai)["missing"]
+    assert "missing" not in ws.reading.check(ai, understanding={"doing": "核对泵压"})
+    assert "missing" not in ws.reading.check(ai)  # 这次接回后已经写过
+    ws.reading.resume(ai, ai.session_id, reason="compact")
+    ws.reading.update(ai, understanding={"doing": "写结论"})  # 随约定写的也算
+    assert "missing" not in ws.reading.check(ai)
+
+
+def test_client_without_hooks_is_reminded_once_after_resume(ws):
+    """没有钩子的客户端：接回后没核对就做别的，返回里提醒一次。"""
+    async def run():
+        from mcp.client import Client
+        async with Client(build_server(ws)) as c:
+            async def tool(name, **args):
+                return json.loads((await c.call_tool(name, args)).content[0].text)
+            sid = (await tool("reading_open", purpose="x"))["session_id"]
+            own = {"reading_session": sid}
+            first = await tool("search", query="泵", **own)
+            await tool("reading_resume", session_id=sid, reason="compact")
+            steps = await tool("context_get", **own)
+            return first, steps, await tool("search", query="泵", **own), await tool("search", query="泵", **own)
+    first, steps, due, after = asyncio.run(run())
+    assert "check_due" in due and "context_check" in due["check_due"]
+    assert not any("check_due" in r for r in (first, steps, after))

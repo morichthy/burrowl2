@@ -1,15 +1,18 @@
-"""agent 钩子的通用入口（设计稿 18 D-25）：`burrowl hook <session-start|pre-compact|prompt>`，从标准输入读 JSON。
+"""agent 钩子的通用入口（设计稿 18 D-25）：`burrowl hook <事件>`，从标准输入读 JSON。
 
 不逐个 agent 适配：Claude Code、Codex 的钩子输入都带 agent 会话号（`session_id`），起因叫 `source` 或 `trigger`；
 按 agent 会话号找 `reading_open(agent_session=…)` 记下的阅读会话。钩子的标准输出会被注入 agent 的上下文，
 所以只在有用时输出：会话开始、压缩后放回一次完整内容，
-用户发消息时只在人改了约定时提示；任何错误都不影响 agent（调用方吞掉异常、退出码 0）。
+用户发消息时只在人改了约定时提示；压缩后（post-compact，给能唤醒空闲 AI 的客户端）与回答结束时（stop）
+要求 AI 核对（D-66、D-67），stop 每次压缩最多一次；任何错误都不影响 agent（调用方吞掉异常、退出码 0）。
 """
+import json
+
 from ..core.actor import Actor
 from ..services import agent_sessions, reading_rules
 from ..services.reading import KIND_ORDER
 
-EVENTS = ("session-start", "pre-compact", "prompt")
+EVENTS = ("session-start", "pre-compact", "post-compact", "prompt", "stop")
 HOOK_ACTOR = Actor("system:hook", "system", "ses_hook")
 LABEL = {"goal": "目标", "constraint": "约束", "decision": "决定", "lesson": "经验教训", "finding": "认知"}
 
@@ -101,7 +104,14 @@ def run(ws, event: str, payload: dict) -> str:
                 + render_loaded(ws, sid, state))
     if event == "pre-compact":
         if sid:
-            ws.reading.compact(HOOK_ACTOR, sid, source or "auto")
+            ws.reading.compact(HOOK_ACTOR, sid, source or "auto", agent_sid)
+        return ""
+    if event == "post-compact":  # 与 session-start 可能同时运行：只读，边界由它们记
+        return reading_rules.CHECK_NOW.format(sid=sid) if sid else ""
+    if event == "stop":
+        if sid and ws.reading.check_due(sid, "stop", agent_sid):
+            return json.dumps({"decision": "block", "reason": reading_rules.CHECK_NOW.format(sid=sid)},
+                              ensure_ascii=False)
         return ""
     if event == "prompt":
         if not sid:

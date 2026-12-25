@@ -152,7 +152,9 @@ def guide() -> str:
     text = (root / "docs" / "AGENT_INSTALL.md").read_text(encoding="utf-8")
     command = _command()
     for key, value in {"burrowl": command, "burrowl_json": json.dumps(command, ensure_ascii=False)[1:-1],
-                       "python": sys.executable, "rules": str(root / "skills" / "RULES.md"),
+                       "python": sys.executable,
+                       "python_json": json.dumps(sys.executable, ensure_ascii=False)[1:-1],
+                       "rules": str(root / "skills" / "RULES.md"),
                        "mcp_config": json.dumps(install.mcp_config(), ensure_ascii=False, indent=2)}.items():
         text = text.replace("{{" + key + "}}", value)
     return text
